@@ -578,7 +578,7 @@
     <div class="card-head">
       <div style="display:flex;align-items:center;gap:6px;">
         <span class="card-title">This Session</span>
-        <span class="badge info" id="followBadge" title="Automatically follows your active chat and syncs across Left Sidebar & Right Pane">Auto</span>
+        <span class="badge info" id="followBadge">Auto</span>
       </div>
       <div style="display:flex;align-items:center;gap:6px;">
         <span class="dot busy hidden" id="busyDot" title="Turn in progress"></span>
@@ -604,7 +604,7 @@
           <input type="text" class="picker-search" id="pickerSearch" placeholder="Search chats by title, prompt, or model..." autocomplete="off" />
         </div>
         <div class="picker-auto-row" id="pickerAutoRow">
-          <span>⚡ Follow active chat automatically</span>
+          <span>⚡ Follow last / active chat automatically</span>
           <span class="badge info" id="pickerAutoCheck">ON</span>
         </div>
         <div class="picker-list" id="pickerList"></div>
@@ -759,6 +759,9 @@
     } else if (msg.method === 'ui/notifications/tool-result') {
       const sc = msg.params && msg.params.structuredContent;
       if (sc && sc.conversation) {
+        if (sc.ui && sc.ui.hostBound && sc.ui.selectionSource === 'host') {
+          paneOverrideConvId = null;
+        }
         ingestSnapshot(sc);
       }
     }
@@ -840,6 +843,7 @@
   }
 
   let snap = null;
+  let paneOverrideConvId = null;
   let pinging = false;
   let toastTimer = null;
   let settingsOpen = false;
@@ -1018,26 +1022,47 @@
     els.btnLim.className = lim.on ? 'pill active-warn' : 'pill';
     els.btnLim.textContent = `lim${settings.limPct || 95}`;
 
-    const isAuto = !!ui.followActive && !hostConversationId;
-    if (hostConversationId || ui.hostBound) {
+    const isHostPane = !!ui.hostBound;
+    const isViewingHostChat = isHostPane && !paneOverrideConvId;
+    const isAuto = !isHostPane && !!ui.followActive;
+
+    if (isViewingHostChat) {
       els.followBadge.textContent = 'This chat';
       els.followBadge.className = 'badge ok';
+      els.btnFollowAuto.textContent = 'This chat';
+      els.btnFollowAuto.title = 'Bound to the current chat in this pane';
+      els.btnFollowAuto.className = 'pill sm active';
+    } else if (isHostPane && paneOverrideConvId) {
+      els.followBadge.textContent = 'Inspecting';
+      els.followBadge.className = 'badge warn';
+      els.btnFollowAuto.textContent = 'This chat';
+      els.btnFollowAuto.title = 'Return to the current chat in this pane';
+      els.btnFollowAuto.className = 'pill sm';
     } else if (isAuto) {
-      els.followBadge.textContent = 'Auto-follow';
+      els.followBadge.textContent = ui.selectionSource === 'last_viewed' ? 'Last chat' : 'Auto-follow';
       els.followBadge.className = 'badge info';
+      els.btnFollowAuto.textContent = 'Auto';
+      els.btnFollowAuto.title = 'Automatically shows the chat you were just on or actively using';
+      els.btnFollowAuto.className = 'pill sm active';
     } else {
       els.followBadge.textContent = 'Pinned';
       els.followBadge.className = 'badge warn';
+      els.btnFollowAuto.textContent = 'Auto';
+      els.btnFollowAuto.title = 'Snap back to following your active/last chat';
+      els.btnFollowAuto.className = 'pill sm';
     }
-    els.btnFollowAuto.className = isAuto ? 'pill sm active' : 'pill sm';
-    els.pickerAutoRow.className = isAuto ? 'picker-auto-row selected' : 'picker-auto-row';
-    els.pickerAutoCheck.textContent = isAuto ? 'ON' : 'OFF';
-    els.pickerAutoCheck.className = isAuto ? 'badge info' : 'badge';
+    const autoRowActive = isViewingHostChat || isAuto;
+    els.pickerAutoRow.className = autoRowActive ? 'picker-auto-row selected' : 'picker-auto-row';
+    els.pickerAutoRow.firstElementChild.textContent = isHostPane
+      ? '⚡ Show this chat (current pane)'
+      : '⚡ Follow last / active chat automatically';
+    els.pickerAutoCheck.textContent = autoRowActive ? 'ON' : 'OFF';
+    els.pickerAutoCheck.className = autoRowActive ? 'badge info' : 'badge';
 
     els.busyDot.classList.toggle('hidden', !conv.busy);
     els.modelBadge.textContent = conv.model || 'unknown';
     els.pickerDot.className = conv.busy ? 'dot busy' : (conv.id === ui.activeConversationId ? 'dot active' : 'dot idle');
-    els.pickerTitle.textContent = conv.title || 'No active conversation';
+    els.pickerTitle.textContent = conv.title || 'New conversation';
     els.pickerCtx.textContent = conv.ctxTokens ? `${fmtK(conv.ctxTokens)}` : '—';
 
     if (pickerOpen) {
@@ -1309,7 +1334,8 @@
     pollInFlight = true;
     try {
       const args = { forceQuota };
-      if (hostConversationId) args.conversationId = hostConversationId;
+      if (paneOverrideConvId) args.conversationId = paneOverrideConvId;
+      else if (hostConversationId) args.conversationId = hostConversationId;
       const res = await callServerTool('get_usage_snapshot', args);
       if (res && res.structuredContent) {
         ingestSnapshot(res.structuredContent);
@@ -1321,8 +1347,13 @@
   }
 
   async function pickConversation(convId) {
-    hostConversationId = null;
     closePicker();
+    const isHostPane = !!(snap && snap.ui && snap.ui.hostBound);
+    if (isHostPane && snap.ui.hostConversationId && convId === snap.ui.hostConversationId) {
+      await enableAutoFollow();
+      return;
+    }
+    paneOverrideConvId = isHostPane ? convId : null;
     try {
       const res = await callServerTool('select_conversation', {
         conversationId: convId,
@@ -1330,7 +1361,7 @@
       });
       if (res && res.structuredContent) {
         ingestSnapshot(res.structuredContent);
-        showToast(`Pinned to "${res.structuredContent.conversation.title}" (synced across panes).`);
+        showToast(`Showing "${res.structuredContent.conversation.title}".`);
       }
     } catch (err) {
       showToast(`Failed to switch chat: ${err.message}`);
@@ -1338,13 +1369,18 @@
   }
 
   async function enableAutoFollow() {
-    hostConversationId = null;
+    paneOverrideConvId = null;
     closePicker();
+    const isHostPane = !!(snap && snap.ui && snap.ui.hostBound);
     try {
       const res = await callServerTool('select_conversation', { followActive: true });
       if (res && res.structuredContent) {
         ingestSnapshot(res.structuredContent);
-        showToast('Auto-follow ON: tracks your active chat across Left Sidebar & Right Pane.');
+        showToast(
+          isHostPane
+            ? `Bound to this chat: "${res.structuredContent.conversation.title}".`
+            : 'Auto-follow ON: follows the chat you were just on or actively using.'
+        );
       }
     } catch (err) {
       showToast(`Failed to enable auto-follow: ${err.message}`);
@@ -1485,7 +1521,7 @@
   async function boot() {
     try {
       const initRes = await sendRequest('ui/initialize', {
-        appInfo: { name: 'Usage Meter', version: '1.1.0' },
+        appInfo: { name: 'Usage Meter', version: '1.2.0' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
       });

@@ -1,4 +1,4 @@
-"""Telemetry, transcript parsing, ConversationService titles, quota reading, and persistent state."""
+"""Telemetry, transcript parsing, SQLite sidebar titles, quota reading, and persistent state."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import time
 import urllib.request
@@ -43,6 +44,7 @@ DEFAULT_STATE: dict[str, Any] = {
         "followActive": True,
         "selectedConversationId": None,
         "lastViewedConversationId": None,
+        "lastViewedAt": 0,
     },
     "warm": {
         "on": False,
@@ -72,7 +74,6 @@ DEFAULT_STATE: dict[str, Any] = {
         "lastActivityAt": None,
         "lastUserMessageAt": None,
     },
-    "conversationMeta": {},
     "agyCache": {
         "checkedAt": 0,
         "available": None,
@@ -91,7 +92,7 @@ def parse_iso_ms(ts: str | None) -> int | None:
     if not ts or not isinstance(ts, str):
         return None
     try:
-        cleaned = ts.replace("Z", "+00:00")
+        cleaned = ts.strip().replace("Z", "+00:00").replace(" ", "T")
         cleaned = re.sub(r"(\.\d{6})\d+", r"\1", cleaned)
         return int(datetime.fromisoformat(cleaned).timestamp() * 1000)
     except Exception:
@@ -133,6 +134,9 @@ class StateStore:
         try:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
+                raw.pop("_diag_hook", None)
+                raw.pop("_diag_mcp", None)
+                raw.pop("conversationMeta", None)
                 return _deep_merge(DEFAULT_STATE, raw)
         except Exception:
             pass
@@ -185,14 +189,18 @@ def infer_context_window(model: str | None, custom_window: int = 0) -> int:
     return 1_000_000
 
 
-def discover_brain_dirs() -> list[Path]:
+def discover_app_data_dirs() -> list[Path]:
     home = Path.home()
     candidates = [
-        home / ".gemini" / "antigravity" / "brain",
-        home / ".gemini" / "antigravity-ide" / "brain",
-        home / ".gemini" / "antigravity-cli" / "brain",
+        home / ".gemini" / "antigravity",
+        home / ".gemini" / "antigravity-ide",
+        home / ".gemini" / "antigravity-cli",
     ]
     return [p for p in candidates if p.is_dir()]
+
+
+def discover_brain_dirs() -> list[Path]:
+    return [d / "brain" for d in discover_app_data_dirs() if (d / "brain").is_dir()]
 
 
 @dataclass
@@ -204,77 +212,58 @@ class _TranscriptCacheEntry:
 
 _TRANSCRIPT_CACHE: dict[str, _TranscriptCacheEntry] = {}
 _SKILLS_CACHE: tuple[float, list[dict[str, Any]]] | None = None
-_CONV_META_CACHE: tuple[float, dict[str, dict[str, Any]]] | None = None
+_DB_META_CACHE: tuple[float, dict[str, dict[str, Any]]] | None = None
 
 
-def fetch_conversation_service_meta(force: bool = False) -> dict[str, dict[str, Any]]:
-    """Query Antigravity's documented ConversationService/ListConversations for real sidebar titles & runState."""
-    global _CONV_META_CACHE
+def read_conversation_summaries_db(force: bool = False) -> dict[str, dict[str, Any]]:
+    """Read real sidebar titles, run status, and parent links from Antigravity's read-only summaries SQLite DB."""
+    global _DB_META_CACHE
     now_s = time.time()
-    if not force and _CONV_META_CACHE and (now_s - _CONV_META_CACHE[0] < 4.0):
-        return _CONV_META_CACHE[1]
-
-    ls = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
-    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
-    if not ls or not csrf:
-        return {}
+    if not force and _DB_META_CACHE and (now_s - _DB_META_CACHE[0] < 2.0):
+        return _DB_META_CACHE[1]
 
     meta: dict[str, dict[str, Any]] = {}
-    try:
-        req = urllib.request.Request(
-            f"http://{ls}/product.v1.ConversationService/ListConversations",
-            data=json.dumps({"pageSize": 100, "includeArchived": False}).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Connect-Protocol-Version": "1",
-                "x-antigravity-csrf-token": csrf,
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        for c in data.get("conversations") or []:
-            cid = c.get("id")
-            if not cid:
-                continue
-            ann = c.get("annotations") or {}
-            st = c.get("state") or {}
-            title = (ann.get("title") or st.get("summary") or "").strip()
-            meta[cid] = {
-                "title": title,
-                "summary": (st.get("summary") or "").strip(),
-                "runState": st.get("runState") or "RUN_STATE_IDLE",
-                "updateTimeMs": parse_iso_ms(st.get("updateTime")),
-                "pinned": bool(ann.get("pinned")),
-                "starred": bool(ann.get("starred")),
-            }
-        _CONV_META_CACHE = (now_s, meta)
-    except Exception:
-        pass
+    for app_dir in discover_app_data_dirs():
+        db_path = app_dir / "conversation_summaries.db"
+        if not db_path.is_file():
+            continue
+        conn = None
+        try:
+            uri = f"file:{db_path.as_posix()}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+            cur = conn.execute(
+                "SELECT conversation_id, title, preview, status, last_modified_time, "
+                "last_user_input_time, parent_conversation_id, step_count "
+                "FROM conversation_summaries"
+            )
+            for row in cur.fetchall():
+                cid, title, preview, status, last_mod, last_user, parent_id, step_count = row
+                if not cid:
+                    continue
+                clean_title = (title or preview or "").strip()
+                mod_ms = parse_iso_ms(last_mod)
+                user_ms = parse_iso_ms(last_user)
+                is_running = "RUNNING" in str(status or "").upper()
+                meta[cid] = {
+                    "title": clean_title,
+                    "running": is_running,
+                    "status": str(status or ""),
+                    "updateTimeMs": mod_ms,
+                    "lastUserTimeMs": user_ms,
+                    "parentId": (parent_id or "").strip(),
+                    "stepCount": int(step_count or 0),
+                }
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    _DB_META_CACHE = (now_s, meta)
     return meta
-
-
-def sync_conversation_meta_to_store(store: StateStore) -> dict[str, dict[str, Any]]:
-    """Fetch conversation metadata (titles/runState) and persist non-secret titles to state.json."""
-    fresh = fetch_conversation_service_meta(force=True)
-    if not fresh:
-        return {}
-
-    def mutate(state: dict[str, Any]) -> dict[str, Any]:
-        existing = dict(state.get("conversationMeta") or {})
-        existing.update(fresh)
-        if len(existing) > 200:
-            ranked = sorted(
-                existing.items(),
-                key=lambda kv: kv[1].get("updateTimeMs") or 0,
-                reverse=True,
-            )[:200]
-            existing = dict(ranked)
-        state["conversationMeta"] = existing
-        return state
-
-    store.update(mutate)
-    return fresh
 
 
 def _extract_user_title(content: str) -> str:
@@ -600,6 +589,32 @@ def _resolve_cache_ttl(settings: dict[str, Any], observed_gap_ms: int) -> int:
     return ONE_HOUR_MS if observed_gap_ms > FIVE_MIN_MS + 15_000 else FIVE_MIN_MS
 
 
+def _empty_conversation_record(conv_id: str, db_meta: dict[str, Any] | None, now: int) -> dict[str, Any]:
+    """Synthesize a clean record for a brand-new conversation that has no transcript.jsonl yet."""
+    title = (db_meta or {}).get("title") or "New conversation"
+    return {
+        "conversationId": conv_id,
+        "transcriptPath": None,
+        "title": "",
+        "displayTitle": title,
+        "model": None,
+        "updatedAt": (db_meta or {}).get("updateTimeMs") or now,
+        "stepCount": (db_meta or {}).get("stepCount") or 0,
+        "ctxTokens": None,
+        "inputTokens": 0,
+        "cacheReadTokens": 0,
+        "outputTokens": 0,
+        "latestPlannerAt": None,
+        "observedCacheGapMs": 0,
+        "lastRealUserAt": None,
+        "lastTurn": None,
+        "breakdown": [],
+        "events": [],
+        "running": bool((db_meta or {}).get("running")),
+        "parentId": (db_meta or {}).get("parentId") or "",
+    }
+
+
 def collect_snapshot(
     store: StateStore,
     conversation_id: str | None = None,
@@ -615,10 +630,7 @@ def collect_snapshot(
     lim = state["lim"]
     active = state["activeSession"]
 
-    stored_meta = dict(state.get("conversationMeta") or {})
-    live_meta = fetch_conversation_service_meta(force=force_quota)
-    if live_meta:
-        stored_meta.update(live_meta)
+    db_meta_map = read_conversation_summaries_db(force=force_quota)
 
     transcript_files: list[Path] = []
     for bdir in discover_brain_dirs():
@@ -637,7 +649,6 @@ def collect_snapshot(
     five_h_cutoff = now - FIVE_HOURS_MS
 
     parsed_by_id: dict[str, dict[str, Any]] = {}
-    recent_conversations: list[dict[str, Any]] = []
     five_h_eff = 0
     five_h_total = 0
     five_h_reqs = 0
@@ -649,21 +660,20 @@ def collect_snapshot(
 
     for idx, (mtime_s, p) in enumerate(scored_files):
         mtime_ms = int(mtime_s * 1000)
-        if mtime_ms < week_cutoff and idx >= 50:
+        if mtime_ms < week_cutoff and idx >= 60:
             break
         parsed = parse_transcript(p)
         if not parsed:
             continue
         cid = parsed["conversationId"]
+        db_m = db_meta_map.get(cid) or {}
+        parsed = dict(parsed)
+        parsed["displayTitle"] = db_m.get("title") or parsed["title"]
+        parsed["running"] = bool(db_m.get("running"))
+        parsed["parentId"] = db_m.get("parentId") or ""
+        if db_m.get("updateTimeMs") and db_m["updateTimeMs"] > parsed["updatedAt"]:
+            parsed["updatedAt"] = db_m["updateTimeMs"]
         parsed_by_id[cid] = parsed
-
-        meta = stored_meta.get(cid) or {}
-        display_title = meta.get("title") or parsed["title"]
-        parsed["displayTitle"] = display_title
-        parsed["pinned"] = bool(meta.get("pinned"))
-        parsed["runState"] = meta.get("runState") or "RUN_STATE_IDLE"
-        if meta.get("updateTimeMs") and meta["updateTimeMs"] > parsed["updatedAt"]:
-            parsed["updatedAt"] = meta["updateTimeMs"]
 
         for ev in parsed.get("events") or []:
             at = ev["at"]
@@ -680,11 +690,17 @@ def collect_snapshot(
                     if five_h_oldest is None or at < five_h_oldest:
                         five_h_oldest = at
 
+    for cid, db_m in db_meta_map.items():
+        if cid not in parsed_by_id and not db_m.get("parentId"):
+            parsed_by_id[cid] = _empty_conversation_record(cid, db_m, now)
+
     auto_active_id: str | None = None
     auto_active_ts = -1
 
     for cid, p in parsed_by_id.items():
-        if p.get("runState") == "RUN_STATE_RUNNING":
+        if p.get("parentId"):
+            continue
+        if p.get("running"):
             ts = p.get("updatedAt") or 0
             if ts >= auto_active_ts:
                 auto_active_ts = ts
@@ -692,6 +708,8 @@ def collect_snapshot(
 
     if not auto_active_id:
         for cid, p in parsed_by_id.items():
+            if p.get("parentId"):
+                continue
             ts = p.get("updatedAt") or 0
             if ts > auto_active_ts:
                 auto_active_ts = ts
@@ -704,44 +722,42 @@ def collect_snapshot(
 
     selection_source = "auto"
     desired_conv: str | None = None
-    if conversation_id and conversation_id in parsed_by_id:
+    if conversation_id:
         desired_conv = conversation_id
         selection_source = "explicit"
-    elif host_conversation_id and host_conversation_id in parsed_by_id:
+    elif host_conversation_id:
         desired_conv = host_conversation_id
         selection_source = "host"
-    elif not ui_state.get("followActive", True) and ui_state.get("selectedConversationId") in parsed_by_id:
+    elif not ui_state.get("followActive", True) and ui_state.get("selectedConversationId"):
         desired_conv = ui_state["selectedConversationId"]
         selection_source = "pinned"
-    elif auto_active_id and auto_active_id in parsed_by_id:
-        desired_conv = auto_active_id
-        selection_source = "auto"
-    elif ui_state.get("lastViewedConversationId") in parsed_by_id:
-        desired_conv = ui_state["lastViewedConversationId"]
-        selection_source = "last_viewed"
+    else:
+        last_viewed_id = ui_state.get("lastViewedConversationId")
+        last_viewed_at = int(ui_state.get("lastViewedAt") or 0)
+        if last_viewed_id and (last_viewed_at >= auto_active_ts or not auto_active_id):
+            desired_conv = last_viewed_id
+            selection_source = "last_viewed"
+        elif auto_active_id:
+            desired_conv = auto_active_id
+            selection_source = "auto"
+        elif last_viewed_id:
+            desired_conv = last_viewed_id
+            selection_source = "last_viewed"
 
-    target_parsed = parsed_by_id.get(desired_conv) if desired_conv else None
-    if target_parsed is None and active.get("transcriptPath"):
-        ap = Path(active["transcriptPath"])
-        if ap.is_file():
-            target_parsed = parse_transcript(ap)
-            meta = stored_meta.get(target_parsed["conversationId"]) or {}
-            target_parsed["displayTitle"] = meta.get("title") or target_parsed["title"]
-            target_parsed["pinned"] = bool(meta.get("pinned"))
-            target_parsed["runState"] = meta.get("runState") or "RUN_STATE_IDLE"
+    target_parsed: dict[str, Any] | None = None
+    if desired_conv:
+        target_parsed = parsed_by_id.get(desired_conv)
+        if target_parsed is None:
+            target_parsed = _empty_conversation_record(desired_conv, db_meta_map.get(desired_conv), now)
+            parsed_by_id[desired_conv] = target_parsed
 
-    if target_parsed and target_parsed.get("conversationId"):
-        resolved_id = target_parsed["conversationId"]
-        if ui_state.get("lastViewedConversationId") != resolved_id:
-            state["ui"]["lastViewedConversationId"] = resolved_id
-            store.write(state)
-
-    all_parsed = sorted(
-        parsed_by_id.values(),
-        key=lambda p: (1 if p.get("runState") == "RUN_STATE_RUNNING" else 0, p.get("updatedAt") or 0),
+    top_level = [p for p in parsed_by_id.values() if not p.get("parentId")]
+    top_level.sort(
+        key=lambda p: (1 if p.get("running") else 0, p.get("updatedAt") or 0),
         reverse=True,
     )
-    for p in all_parsed[:60]:
+    recent_conversations: list[dict[str, Any]] = []
+    for p in top_level[:60]:
         cid = p["conversationId"]
         c_model = p.get("model") or "unknown"
         c_win = infer_context_window(c_model, int(settings.get("customContextWindow") or 0))
@@ -753,14 +769,13 @@ def collect_snapshot(
         recent_conversations.append(
             {
                 "conversationId": cid,
-                "title": p.get("displayTitle") or p["title"],
+                "title": p.get("displayTitle") or p["title"] or "New conversation",
                 "firstPrompt": p["title"],
                 "model": c_model,
                 "ctxTokens": c_tok,
                 "ctxPct": c_pct,
                 "updatedAt": p["updatedAt"],
-                "running": p.get("runState") == "RUN_STATE_RUNNING",
-                "pinned": bool(p.get("pinned")),
+                "running": bool(p.get("running")),
                 "cacheWarm": c_warm,
                 "cacheAt": c_last,
                 "cacheTtlMs": c_ttl,
@@ -826,7 +841,11 @@ def collect_snapshot(
             week["elapsedPct"] = round(elapsed_pct, 1)
             week["paceFast"] = week["percentUsed"] > elapsed_pct + 5
 
-    model = (target_parsed or {}).get("model") or active.get("modelName")
+    model = (target_parsed or {}).get("model") or (
+        active.get("modelName")
+        if (target_parsed and target_parsed.get("conversationId") == active.get("conversationId"))
+        else None
+    )
     ctx_window = infer_context_window(model, int(settings.get("customContextWindow") or 0))
     ctx_tokens = (target_parsed or {}).get("ctxTokens")
     ctx_pct = round((ctx_tokens / ctx_window) * 100, 1) if (ctx_tokens is not None and ctx_window > 0) else None
@@ -851,7 +870,7 @@ def collect_snapshot(
         }
 
     target_id = (target_parsed or {}).get("conversationId")
-    busy = (target_parsed or {}).get("runState") == "RUN_STATE_RUNNING"
+    busy = bool((target_parsed or {}).get("running"))
     if not busy and active.get("busy") and active.get("conversationId") == target_id:
         if not active.get("lastActivityAt") or (now - active["lastActivityAt"] <= 10 * 60 * 1000):
             busy = True
@@ -862,9 +881,9 @@ def collect_snapshot(
             "id": target_id,
             "title": (target_parsed or {}).get("displayTitle")
             or (target_parsed or {}).get("title")
-            or "No active conversation",
+            or "New conversation",
             "firstPrompt": (target_parsed or {}).get("title") or "",
-            "model": model or "unknown",
+            "model": model or "pending",
             "stepCount": (target_parsed or {}).get("stepCount") or 0,
             "ctxTokens": ctx_tokens,
             "ctxWindow": ctx_window,
@@ -885,6 +904,7 @@ def collect_snapshot(
             "activeConversationId": auto_active_id,
             "selectionSource": selection_source,
             "hostBound": bool(host_conversation_id),
+            "hostConversationId": host_conversation_id,
         },
         "cache": cache_obj,
         "fiveHour": five_hour,
