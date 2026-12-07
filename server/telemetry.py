@@ -1,4 +1,4 @@
-"""Telemetry, transcript parsing, quota reading, and persistent state for Antigravity Usage Meter."""
+"""Telemetry, transcript parsing, ConversationService titles, quota reading, and persistent state."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import time
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,6 +39,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 
 DEFAULT_STATE: dict[str, Any] = {
     "settings": DEFAULT_SETTINGS.copy(),
+    "ui": {
+        "followActive": True,
+        "selectedConversationId": None,
+        "lastViewedConversationId": None,
+    },
     "warm": {
         "on": False,
         "since": None,
@@ -66,6 +72,7 @@ DEFAULT_STATE: dict[str, Any] = {
         "lastActivityAt": None,
         "lastUserMessageAt": None,
     },
+    "conversationMeta": {},
     "agyCache": {
         "checkedAt": 0,
         "available": None,
@@ -85,6 +92,7 @@ def parse_iso_ms(ts: str | None) -> int | None:
         return None
     try:
         cleaned = ts.replace("Z", "+00:00")
+        cleaned = re.sub(r"(\.\d{6})\d+", r"\1", cleaned)
         return int(datetime.fromisoformat(cleaned).timestamp() * 1000)
     except Exception:
         return None
@@ -196,6 +204,77 @@ class _TranscriptCacheEntry:
 
 _TRANSCRIPT_CACHE: dict[str, _TranscriptCacheEntry] = {}
 _SKILLS_CACHE: tuple[float, list[dict[str, Any]]] | None = None
+_CONV_META_CACHE: tuple[float, dict[str, dict[str, Any]]] | None = None
+
+
+def fetch_conversation_service_meta(force: bool = False) -> dict[str, dict[str, Any]]:
+    """Query Antigravity's documented ConversationService/ListConversations for real sidebar titles & runState."""
+    global _CONV_META_CACHE
+    now_s = time.time()
+    if not force and _CONV_META_CACHE and (now_s - _CONV_META_CACHE[0] < 4.0):
+        return _CONV_META_CACHE[1]
+
+    ls = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
+    if not ls or not csrf:
+        return {}
+
+    meta: dict[str, dict[str, Any]] = {}
+    try:
+        req = urllib.request.Request(
+            f"http://{ls}/product.v1.ConversationService/ListConversations",
+            data=json.dumps({"pageSize": 100, "includeArchived": False}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "x-antigravity-csrf-token": csrf,
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for c in data.get("conversations") or []:
+            cid = c.get("id")
+            if not cid:
+                continue
+            ann = c.get("annotations") or {}
+            st = c.get("state") or {}
+            title = (ann.get("title") or st.get("summary") or "").strip()
+            meta[cid] = {
+                "title": title,
+                "summary": (st.get("summary") or "").strip(),
+                "runState": st.get("runState") or "RUN_STATE_IDLE",
+                "updateTimeMs": parse_iso_ms(st.get("updateTime")),
+                "pinned": bool(ann.get("pinned")),
+                "starred": bool(ann.get("starred")),
+            }
+        _CONV_META_CACHE = (now_s, meta)
+    except Exception:
+        pass
+    return meta
+
+
+def sync_conversation_meta_to_store(store: StateStore) -> dict[str, dict[str, Any]]:
+    """Fetch conversation metadata (titles/runState) and persist non-secret titles to state.json."""
+    fresh = fetch_conversation_service_meta(force=True)
+    if not fresh:
+        return {}
+
+    def mutate(state: dict[str, Any]) -> dict[str, Any]:
+        existing = dict(state.get("conversationMeta") or {})
+        existing.update(fresh)
+        if len(existing) > 200:
+            ranked = sorted(
+                existing.items(),
+                key=lambda kv: kv[1].get("updateTimeMs") or 0,
+                reverse=True,
+            )[:200]
+            existing = dict(ranked)
+        state["conversationMeta"] = existing
+        return state
+
+    store.update(mutate)
+    return fresh
 
 
 def _extract_user_title(content: str) -> str:
@@ -512,18 +591,34 @@ def fetch_agy_usage(store: StateStore, state: dict[str, Any], force: bool = Fals
     return new_cache
 
 
+def _resolve_cache_ttl(settings: dict[str, Any], observed_gap_ms: int) -> int:
+    ttl_mode = settings.get("cacheTtlMode", "auto")
+    if ttl_mode == "1h":
+        return ONE_HOUR_MS
+    if ttl_mode == "5m":
+        return FIVE_MIN_MS
+    return ONE_HOUR_MS if observed_gap_ms > FIVE_MIN_MS + 15_000 else FIVE_MIN_MS
+
+
 def collect_snapshot(
     store: StateStore,
     conversation_id: str | None = None,
     force_quota: bool = False,
+    host_conversation_id: str | None = None,
 ) -> dict[str, Any]:
     """Build the full Usage Meter snapshot for the MCP App UI and tools."""
     now = now_ms()
     state = store.read()
     settings = state["settings"]
+    ui_state = state["ui"]
     warm = state["warm"]
     lim = state["lim"]
     active = state["activeSession"]
+
+    stored_meta = dict(state.get("conversationMeta") or {})
+    live_meta = fetch_conversation_service_meta(force=force_quota)
+    if live_meta:
+        stored_meta.update(live_meta)
 
     transcript_files: list[Path] = []
     for bdir in discover_brain_dirs():
@@ -541,6 +636,7 @@ def collect_snapshot(
     week_cutoff = now - WEEK_MS
     five_h_cutoff = now - FIVE_HOURS_MS
 
+    parsed_by_id: dict[str, dict[str, Any]] = {}
     recent_conversations: list[dict[str, Any]] = []
     five_h_eff = 0
     five_h_total = 0
@@ -551,32 +647,23 @@ def collect_snapshot(
     week_reqs = 0
     week_oldest: int | None = None
 
-    target_parsed: dict[str, Any] | None = None
-    desired_conv = conversation_id or active.get("conversationId")
-
     for idx, (mtime_s, p) in enumerate(scored_files):
         mtime_ms = int(mtime_s * 1000)
-        if mtime_ms < week_cutoff and idx >= 10:
-            if target_parsed is not None:
-                break
+        if mtime_ms < week_cutoff and idx >= 50:
+            break
         parsed = parse_transcript(p)
         if not parsed:
             continue
         cid = parsed["conversationId"]
-        if len(recent_conversations) < 12:
-            recent_conversations.append(
-                {
-                    "conversationId": cid,
-                    "title": parsed["title"],
-                    "model": parsed["model"],
-                    "ctxTokens": parsed["ctxTokens"],
-                    "updatedAt": parsed["updatedAt"],
-                }
-            )
-        if desired_conv and cid == desired_conv:
-            target_parsed = parsed
-        elif target_parsed is None and idx == 0:
-            target_parsed = parsed
+        parsed_by_id[cid] = parsed
+
+        meta = stored_meta.get(cid) or {}
+        display_title = meta.get("title") or parsed["title"]
+        parsed["displayTitle"] = display_title
+        parsed["pinned"] = bool(meta.get("pinned"))
+        parsed["runState"] = meta.get("runState") or "RUN_STATE_IDLE"
+        if meta.get("updateTimeMs") and meta["updateTimeMs"] > parsed["updatedAt"]:
+            parsed["updatedAt"] = meta["updateTimeMs"]
 
         for ev in parsed.get("events") or []:
             at = ev["at"]
@@ -593,10 +680,93 @@ def collect_snapshot(
                     if five_h_oldest is None or at < five_h_oldest:
                         five_h_oldest = at
 
+    auto_active_id: str | None = None
+    auto_active_ts = -1
+
+    for cid, p in parsed_by_id.items():
+        if p.get("runState") == "RUN_STATE_RUNNING":
+            ts = p.get("updatedAt") or 0
+            if ts >= auto_active_ts:
+                auto_active_ts = ts
+                auto_active_id = cid
+
+    if not auto_active_id:
+        for cid, p in parsed_by_id.items():
+            ts = p.get("updatedAt") or 0
+            if ts > auto_active_ts:
+                auto_active_ts = ts
+                auto_active_id = cid
+        hook_cid = active.get("conversationId")
+        hook_ts = active.get("lastActivityAt") or 0
+        if hook_cid and hook_cid in parsed_by_id and hook_ts >= auto_active_ts:
+            auto_active_id = hook_cid
+            auto_active_ts = hook_ts
+
+    selection_source = "auto"
+    desired_conv: str | None = None
+    if conversation_id and conversation_id in parsed_by_id:
+        desired_conv = conversation_id
+        selection_source = "explicit"
+    elif host_conversation_id and host_conversation_id in parsed_by_id:
+        desired_conv = host_conversation_id
+        selection_source = "host"
+    elif not ui_state.get("followActive", True) and ui_state.get("selectedConversationId") in parsed_by_id:
+        desired_conv = ui_state["selectedConversationId"]
+        selection_source = "pinned"
+    elif auto_active_id and auto_active_id in parsed_by_id:
+        desired_conv = auto_active_id
+        selection_source = "auto"
+    elif ui_state.get("lastViewedConversationId") in parsed_by_id:
+        desired_conv = ui_state["lastViewedConversationId"]
+        selection_source = "last_viewed"
+
+    target_parsed = parsed_by_id.get(desired_conv) if desired_conv else None
     if target_parsed is None and active.get("transcriptPath"):
         ap = Path(active["transcriptPath"])
         if ap.is_file():
             target_parsed = parse_transcript(ap)
+            meta = stored_meta.get(target_parsed["conversationId"]) or {}
+            target_parsed["displayTitle"] = meta.get("title") or target_parsed["title"]
+            target_parsed["pinned"] = bool(meta.get("pinned"))
+            target_parsed["runState"] = meta.get("runState") or "RUN_STATE_IDLE"
+
+    if target_parsed and target_parsed.get("conversationId"):
+        resolved_id = target_parsed["conversationId"]
+        if ui_state.get("lastViewedConversationId") != resolved_id:
+            state["ui"]["lastViewedConversationId"] = resolved_id
+            store.write(state)
+
+    all_parsed = sorted(
+        parsed_by_id.values(),
+        key=lambda p: (1 if p.get("runState") == "RUN_STATE_RUNNING" else 0, p.get("updatedAt") or 0),
+        reverse=True,
+    )
+    for p in all_parsed[:60]:
+        cid = p["conversationId"]
+        c_model = p.get("model") or "unknown"
+        c_win = infer_context_window(c_model, int(settings.get("customContextWindow") or 0))
+        c_tok = p.get("ctxTokens")
+        c_pct = round((c_tok / c_win) * 100, 1) if (c_tok is not None and c_win > 0) else None
+        c_ttl = _resolve_cache_ttl(settings, p.get("observedCacheGapMs") or 0)
+        c_last = p.get("latestPlannerAt")
+        c_warm = bool(c_last and (c_last + c_ttl > now))
+        recent_conversations.append(
+            {
+                "conversationId": cid,
+                "title": p.get("displayTitle") or p["title"],
+                "firstPrompt": p["title"],
+                "model": c_model,
+                "ctxTokens": c_tok,
+                "ctxPct": c_pct,
+                "updatedAt": p["updatedAt"],
+                "running": p.get("runState") == "RUN_STATE_RUNNING",
+                "pinned": bool(p.get("pinned")),
+                "cacheWarm": c_warm,
+                "cacheAt": c_last,
+                "cacheTtlMs": c_ttl,
+                "isActive": cid == auto_active_id,
+            }
+        )
 
     quota_source_pref = settings.get("quotaSource", "auto")
     agy_info = (
@@ -662,14 +832,8 @@ def collect_snapshot(
     ctx_pct = round((ctx_tokens / ctx_window) * 100, 1) if (ctx_tokens is not None and ctx_window > 0) else None
     compact_at = round(ctx_window * 0.85) if ctx_window > 0 else None
 
-    ttl_mode = settings.get("cacheTtlMode", "auto")
     observed_gap = (target_parsed or {}).get("observedCacheGapMs") or 0
-    if ttl_mode == "1h":
-        cache_ttl_ms = ONE_HOUR_MS
-    elif ttl_mode == "5m":
-        cache_ttl_ms = FIVE_MIN_MS
-    else:
-        cache_ttl_ms = ONE_HOUR_MS if observed_gap > FIVE_MIN_MS + 15_000 else FIVE_MIN_MS
+    cache_ttl_ms = _resolve_cache_ttl(settings, observed_gap)
 
     cache_obj = None
     latest_planner_at = (target_parsed or {}).get("latestPlannerAt")
@@ -686,15 +850,20 @@ def collect_snapshot(
             "freshInputTokens": inp,
         }
 
-    busy = bool(active.get("busy"))
-    if busy and active.get("lastActivityAt") and (now - active["lastActivityAt"] > 10 * 60 * 1000):
-        busy = False
+    target_id = (target_parsed or {}).get("conversationId")
+    busy = (target_parsed or {}).get("runState") == "RUN_STATE_RUNNING"
+    if not busy and active.get("busy") and active.get("conversationId") == target_id:
+        if not active.get("lastActivityAt") or (now - active["lastActivityAt"] <= 10 * 60 * 1000):
+            busy = True
 
     return {
         "now": now,
         "conversation": {
-            "id": (target_parsed or {}).get("conversationId"),
-            "title": (target_parsed or {}).get("title") or "No active conversation",
+            "id": target_id,
+            "title": (target_parsed or {}).get("displayTitle")
+            or (target_parsed or {}).get("title")
+            or "No active conversation",
+            "firstPrompt": (target_parsed or {}).get("title") or "",
             "model": model or "unknown",
             "stepCount": (target_parsed or {}).get("stepCount") or 0,
             "ctxTokens": ctx_tokens,
@@ -708,6 +877,14 @@ def collect_snapshot(
             "breakdown": (target_parsed or {}).get("breakdown") or [],
             "lastRealUserAt": (target_parsed or {}).get("lastRealUserAt"),
             "busy": busy,
+        },
+        "ui": {
+            "followActive": bool(ui_state.get("followActive", True)),
+            "selectedConversationId": ui_state.get("selectedConversationId"),
+            "lastViewedConversationId": ui_state.get("lastViewedConversationId"),
+            "activeConversationId": auto_active_id,
+            "selectionSource": selection_source,
+            "hostBound": bool(host_conversation_id),
         },
         "cache": cache_obj,
         "fiveHour": five_hour,

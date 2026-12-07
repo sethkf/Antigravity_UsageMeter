@@ -1,4 +1,4 @@
-"""Antigravity lifecycle hook for Usage Meter (active session tracking + lim95 auto-pause)."""
+"""Antigravity lifecycle hook for Usage Meter (active session tracking + title sync + lim95 auto-pause)."""
 
 from __future__ import annotations
 
@@ -49,6 +49,8 @@ def main() -> None:
         active = state["activeSession"]
         if conv_id:
             active["conversationId"] = conv_id
+            if state.get("ui", {}).get("followActive", True):
+                state["ui"]["lastViewedConversationId"] = conv_id
         if transcript_path:
             active["transcriptPath"] = transcript_path
         if model_name:
@@ -70,6 +72,12 @@ def main() -> None:
         return state
 
     state = store.update(track_session)
+
+    if event in ("SessionStart", "Stop") or not state.get("conversationMeta"):
+        try:
+            telemetry.sync_conversation_meta_to_store(store)
+        except Exception:
+            pass
 
     if event != "PreInvocation":
         print("{}")

@@ -22,7 +22,7 @@ sys.path.insert(0, str(SERVER_DIR))
 import telemetry  # noqa: E402
 
 PROTOCOL_VERSION = "2025-03-26"
-SERVER_INFO = {"name": "usage-meter", "version": "1.0.0"}
+SERVER_INFO = {"name": "usage-meter", "version": "1.1.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -30,14 +30,15 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Usage Meter",
         "description": (
             "Open the live Usage Meter dashboard showing context window fill, prompt cache "
-            "countdown, 5-hour and weekly usage, Keep-Warm toggle, and lim95 auto-pause controls."
+            "countdown, 5-hour and weekly usage, Keep-Warm toggle, and lim95 auto-pause controls. "
+            "Pass conversationId to bind directly to a specific chat."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "conversationId": {
                     "type": "string",
-                    "description": "Optional conversation ID to inspect (defaults to active/latest).",
+                    "description": "Optional conversation ID to inspect and remember (defaults to active/last viewed).",
                 }
             },
         },
@@ -60,6 +61,25 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "conversationId": {"type": "string"},
                 "forceQuota": {"type": "boolean"},
+            },
+        },
+        "_meta": {"ui": {"visibility": ["app", "model"]}},
+    },
+    {
+        "name": "select_conversation",
+        "title": "Select Conversation",
+        "description": "Persist the selected conversation or toggle auto-follow across Side Pane and Left Sidebar.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversationId": {
+                    "type": "string",
+                    "description": "Conversation ID to pin, or empty/null when enabling followActive.",
+                },
+                "followActive": {
+                    "type": "boolean",
+                    "description": "True to auto-follow the active chat; False to pin to conversationId.",
+                },
             },
         },
         "_meta": {"ui": {"visibility": ["app", "model"]}},
@@ -140,6 +160,32 @@ RESOURCES: list[dict[str, Any]] = [
 ]
 
 
+def _extract_host_conversation_id(params: dict[str, Any]) -> str | None:
+    """Inspect MCP request _meta for any host-provided conversation/cascade/session ID."""
+    meta = params.get("_meta")
+    if not isinstance(meta, dict):
+        return None
+    candidate_keys = (
+        "conversationId",
+        "conversation_id",
+        "cascadeId",
+        "cascade_id",
+        "trajectoryId",
+        "sessionId",
+    )
+    for k in candidate_keys:
+        val = meta.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    for v in meta.values():
+        if isinstance(v, dict):
+            for k in candidate_keys:
+                val = v.get(k)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+    return None
+
+
 def format_k(n: int | None) -> str:
     if n is None:
         return "?"
@@ -164,7 +210,7 @@ def summarize_snapshot(snap: dict[str, Any]) -> str:
     pace = " ▲" if week.get("paceFast") else ""
     src = "agy quota" if five.get("source") == "agy" else "local token budget"
     return (
-        f"Usage Meter ({conv['model']}): "
+        f"Usage Meter [{conv['title']}] ({conv['model']}): "
         f"5h {five['percentUsed']}% ({src}) | "
         f"wk {week['percentUsed']}%{pace} | "
         f"ctx {ctx_str} | "
@@ -173,17 +219,61 @@ def summarize_snapshot(snap: dict[str, Any]) -> str:
     )
 
 
-def handle_tool_call(store: telemetry.StateStore, name: str, args: dict[str, Any]) -> dict[str, Any]:
+def handle_tool_call(
+    store: telemetry.StateStore,
+    name: str,
+    args: dict[str, Any],
+    host_conv_id: str | None = None,
+) -> dict[str, Any]:
     args = args or {}
 
     if name in ("open_usage_meter", "get_usage_snapshot"):
+        explicit_id = args.get("conversationId")
+        if name == "open_usage_meter" and (explicit_id or host_conv_id):
+            bound = explicit_id or host_conv_id
+
+            def save_viewed(state: dict[str, Any]) -> dict[str, Any]:
+                state["ui"]["lastViewedConversationId"] = bound
+                if explicit_id:
+                    state["ui"]["selectedConversationId"] = explicit_id
+                    state["ui"]["followActive"] = False
+                return state
+
+            store.update(save_viewed)
+
         snap = telemetry.collect_snapshot(
             store,
-            conversation_id=args.get("conversationId"),
+            conversation_id=explicit_id,
             force_quota=bool(args.get("forceQuota")),
+            host_conversation_id=host_conv_id,
         )
         return {
             "content": [{"type": "text", "text": summarize_snapshot(snap)}],
+            "structuredContent": snap,
+        }
+
+    if name == "select_conversation":
+        conv_id = args.get("conversationId") or None
+        follow = args.get("followActive")
+
+        def mutate(state: dict[str, Any]) -> dict[str, Any]:
+            ui = state["ui"]
+            if follow is True:
+                ui["followActive"] = True
+                ui["selectedConversationId"] = None
+            elif conv_id:
+                ui["followActive"] = False
+                ui["selectedConversationId"] = conv_id
+                ui["lastViewedConversationId"] = conv_id
+            elif follow is False:
+                ui["followActive"] = False
+            return state
+
+        store.update(mutate)
+        snap = telemetry.collect_snapshot(store, host_conversation_id=host_conv_id)
+        mode_str = "auto-follow active chat" if snap["ui"]["followActive"] else f"pinned to {snap['conversation']['title']}"
+        return {
+            "content": [{"type": "text", "text": f"Usage Meter now {mode_str}."}],
             "structuredContent": snap,
         }
 
@@ -207,7 +297,7 @@ def handle_tool_call(store: telemetry.StateStore, name: str, args: dict[str, Any
             return state
 
         store.update(mutate)
-        snap = telemetry.collect_snapshot(store)
+        snap = telemetry.collect_snapshot(store, host_conversation_id=host_conv_id)
         status = "on" if snap["warm"]["on"] else f"off ({reason})" if reason else "off"
         return {
             "content": [{"type": "text", "text": f"Keep-Warm is now {status}."}],
@@ -230,7 +320,7 @@ def handle_tool_call(store: telemetry.StateStore, name: str, args: dict[str, Any
             return state
 
         store.update(mutate)
-        snap = telemetry.collect_snapshot(store)
+        snap = telemetry.collect_snapshot(store, host_conversation_id=host_conv_id)
         status = "on" if snap["lim"]["on"] else "off"
         return {
             "content": [{"type": "text", "text": f"lim95 is now {status}."}],
@@ -303,7 +393,7 @@ def handle_tool_call(store: telemetry.StateStore, name: str, args: dict[str, Any
             return state
 
         store.update(mutate)
-        snap = telemetry.collect_snapshot(store)
+        snap = telemetry.collect_snapshot(store, host_conversation_id=host_conv_id)
         return {
             "content": [{"type": "text", "text": "Usage Meter settings updated."}],
             "structuredContent": snap,
@@ -352,8 +442,9 @@ def handle_request(store: telemetry.StateStore, req: dict[str, Any]) -> dict[str
     if method == "tools/call":
         tool_name = params.get("name", "")
         tool_args = params.get("arguments") or {}
+        host_conv_id = _extract_host_conversation_id(params)
         try:
-            result = handle_tool_call(store, tool_name, tool_args)
+            result = handle_tool_call(store, tool_name, tool_args, host_conv_id=host_conv_id)
             return {"jsonrpc": "2.0", "id": req_id, "result": result}
         except Exception as exc:
             return {
