@@ -2,7 +2,7 @@
   "name": "usage-meter",
   "displayName": "Usage Meter",
   "description": "Live context window meter, prompt cache countdown, rolling 5-hour/weekly usage tracker, Keep-Warm auto-pinger, and lim95 auto-pause hook — ported from ClaudeMods_UsageMeter for Antigravity.",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "logo": "assets/logo.svg",
   "author": {
     "name": "sethkf",

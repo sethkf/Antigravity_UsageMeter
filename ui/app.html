@@ -634,6 +634,14 @@
     </div>
   </div>
 
+  <div class="card hidden" id="poolsCard">
+    <div class="card-head">
+      <span class="card-title">Model Quota Pools</span>
+      <span class="badge ok">live via agy</span>
+    </div>
+    <div class="grid-2" id="poolsGrid"></div>
+  </div>
+
   <div class="card">
     <div class="card-head">
       <span class="card-title">Keep-Warm &amp; lim95</span>
@@ -883,6 +891,8 @@
     weekPaceBadge: document.getElementById('weekPaceBadge'),
     weekBar: document.getElementById('weekBar'),
     weekKvs: document.getElementById('weekKvs'),
+    poolsCard: document.getElementById('poolsCard'),
+    poolsGrid: document.getElementById('poolsGrid'),
     surfaceBadge: document.getElementById('surfaceBadge'),
     autoKvs: document.getElementById('autoKvs'),
     bdTotalBadge: document.getElementById('bdTotalBadge'),
@@ -907,8 +917,8 @@
     document.getElementById('setQuotaSrc').value = settings.quotaSource || 'auto';
     document.getElementById('setLimPct').value = settings.limPct ?? 95;
     document.getElementById('setShutoff').value = settings.keepWarmShutoffHours ?? 24;
-    document.getElementById('set5hBudget').value = +((settings.fiveHourBudgetTokens || 5_000_000) / 1_000_000).toFixed(2);
-    document.getElementById('setWkBudget').value = +((settings.weekBudgetTokens || 35_000_000) / 1_000_000).toFixed(2);
+    document.getElementById('set5hBudget').value = +((settings.fiveHourBudgetTokens || 9_500_000) / 1_000_000).toFixed(2);
+    document.getElementById('setWkBudget').value = +((settings.weekBudgetTokens || 34_000_000) / 1_000_000).toFixed(2);
     document.getElementById('setCustomCtx').value = Math.round((settings.customContextWindow || 0) / 1000);
     document.getElementById('setAllow5m').checked = !!settings.allowFiveMinWarm;
   }
@@ -929,7 +939,7 @@
   function asOfLimit(limObj, now) {
     if (!limObj) return null;
     if (limObj.resetsAt && Date.parse(limObj.resetsAt) <= now) {
-      return { ...limObj, percentUsed: 0, resetsAt: null };
+      return { ...limObj, percentUsed: 0, percentLeft: 100, resetsAt: null };
     }
     return limObj;
   }
@@ -989,8 +999,8 @@
     const conv = snap.conversation || {};
     const ui = snap.ui || { followActive: true };
     const cache = snap.cache;
-    const five = asOfLimit(snap.fiveHour, now) || { percentUsed: 0, resetsAt: null, source: 'local' };
-    const week = asOfLimit(snap.week, now) || { percentUsed: 0, resetsAt: null, source: 'local' };
+    const five = asOfLimit(snap.fiveHour, now) || { percentUsed: 0, percentLeft: 100, resetsAt: null, source: 'local' };
+    const week = asOfLimit(snap.week, now) || { percentUsed: 0, percentLeft: 100, resetsAt: null, source: 'local' };
     const warm = snap.warm || {};
     const lim = snap.lim || {};
     const settings = snap.settings || {};
@@ -1106,27 +1116,54 @@
     }
     els.sessionKvs.innerHTML = sessionRows.join('');
 
-    els.fiveSrcBadge.textContent = five.source === 'agy' ? 'agy quota' : 'local budget';
+    const fiveLeftPct = five.percentLeft !== undefined ? five.percentLeft : Math.max(0, 100 - five.percentUsed);
+    const fivePoolLabel = five.pool ? `${five.pool}` : '';
+    els.fiveSrcBadge.textContent = five.source === 'agy' ? `agy · ${fivePoolLabel || 'live'}` : 'local budget';
     els.fiveSrcBadge.className = five.source === 'agy' ? 'badge ok' : 'badge';
     els.fiveBar.style.width = `${Math.min(100, five.percentUsed)}%`;
     els.fiveBar.className = barClass(five.percentUsed);
     els.fiveKvs.innerHTML = [
-      kvHtml('Used', `${five.percentUsed}%${five.source === 'local' ? ` (${fmtK(five.tokens)} / ${fmtK(five.budget)} eff)` : ''}`),
+      kvHtml('Quota', `${five.percentUsed}% used · ${fiveLeftPct}% left`),
       kvHtml('Resets', five.resetsAt ? `${clockUtc(Date.parse(five.resetsAt))} (in ${fmtHmss(msUntil(five.resetsAt, now))})` : 'window reset'),
-      kvHtml('Activity', `${five.requests || 0} calls · ${fmtK(five.totalTokens || 0)} raw tok`, true),
+      kvHtml('Local tokens', `${fmtK(five.tokens || 0)} eff · ${five.requests || 0} calls`, true),
       kvHtml('Checked', fmtAgo(now - (snap.checkedAt || now)), true),
     ].join('');
 
+    const weekLeftPct = week.percentLeft !== undefined ? week.percentLeft : Math.max(0, 100 - week.percentUsed);
     els.weekPaceBadge.textContent = week.paceFast ? '▲ fast pace' : 'on pace';
     els.weekPaceBadge.className = week.paceFast ? 'badge warn' : 'badge ok';
     els.weekBar.style.width = `${Math.min(100, week.percentUsed)}%`;
     els.weekBar.className = barClass(week.percentUsed);
     els.weekKvs.innerHTML = [
-      kvHtml('Used', `${week.percentUsed}%${week.source === 'local' ? ` (${fmtK(week.tokens)} / ${fmtK(week.budget)} eff)` : ''}`),
+      kvHtml('Quota', `${week.percentUsed}% used · ${weekLeftPct}% left`),
       kvHtml('Resets', week.resetsAt ? `${fmtDh(msUntil(week.resetsAt, now))} (${clockUtc(Date.parse(week.resetsAt))})` : 'window reset'),
       kvHtml('Week elapsed', week.elapsedPct !== null && week.elapsedPct !== undefined ? `${week.elapsedPct}%` : '—', true),
-      kvHtml('Activity', `${week.requests || 0} calls · ${fmtK(week.totalTokens || 0)} raw tok`, true),
+      kvHtml('Local tokens', `${fmtK(week.tokens || 0)} eff · ${week.requests || 0} calls`, true),
     ].join('');
+
+    const groups = snap.quotaGroups || [];
+    els.poolsCard.classList.toggle('hidden', groups.length === 0);
+    if (groups.length > 0) {
+      els.poolsGrid.innerHTML = groups.map(g => {
+        const isCurrent = g.key === snap.activePoolKey;
+        const g5 = asOfLimit(g.fiveHour, now);
+        const gw = asOfLimit(g.week, now);
+        const g5Left = g5 ? (g5.percentLeft !== undefined ? g5.percentLeft : Math.max(0, 100 - g5.percentUsed)) : 100;
+        const gwLeft = gw ? (gw.percentLeft !== undefined ? gw.percentLeft : Math.max(0, 100 - gw.percentUsed)) : 100;
+        const g5Reset = g5 && g5.resetsAt ? fmtHm(msUntil(g5.resetsAt, now)) : 'fresh';
+        const gwReset = gw && gw.resetsAt ? fmtDh(msUntil(gw.resetsAt, now)) : 'fresh';
+        return `
+          <div style="background:var(--bg-3);border:1px solid ${isCurrent ? 'var(--accent)' : 'var(--border-2)'};border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:5px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <span style="font-weight:600;font-size:12px;">${esc(g.name)}</span>
+              ${isCurrent ? '<span class="badge info">active</span>' : ''}
+            </div>
+            ${kvHtml('5h limit', `${g5Left}% left · ${g5Reset}`)}
+            ${kvHtml('Weekly', `${gwLeft}% left · ${gwReset}`)}
+          </div>
+        `;
+      }).join('');
+    }
 
     const canMsg = !!(hostCapabilities && hostCapabilities.message);
     els.surfaceBadge.textContent = canMsg ? 'side pane (live)' : 'left sidebar (synced)';
@@ -1491,8 +1528,8 @@
       quotaSource: document.getElementById('setQuotaSrc').value,
       limPct: Math.max(50, Math.min(100, Number(document.getElementById('setLimPct').value) || 95)),
       keepWarmShutoffHours: Math.max(0, Number(document.getElementById('setShutoff').value) || 0),
-      fiveHourBudgetTokens: Math.round((Number(document.getElementById('set5hBudget').value) || 5) * 1_000_000),
-      weekBudgetTokens: Math.round((Number(document.getElementById('setWkBudget').value) || 35) * 1_000_000),
+      fiveHourBudgetTokens: Math.round((Number(document.getElementById('set5hBudget').value) || 9.5) * 1_000_000),
+      weekBudgetTokens: Math.round((Number(document.getElementById('setWkBudget').value) || 34) * 1_000_000),
       customContextWindow: Math.round((Number(document.getElementById('setCustomCtx').value) || 0) * 1000),
       allowFiveMinWarm: document.getElementById('setAllow5m').checked,
     };
@@ -1521,7 +1558,7 @@
   async function boot() {
     try {
       const initRes = await sendRequest('ui/initialize', {
-        appInfo: { name: 'Usage Meter', version: '1.2.0' },
+        appInfo: { name: 'Usage Meter', version: '1.3.0' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
       });

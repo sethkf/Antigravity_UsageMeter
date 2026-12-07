@@ -22,7 +22,7 @@ sys.path.insert(0, str(SERVER_DIR))
 import telemetry  # noqa: E402
 
 PROTOCOL_VERSION = "2025-03-26"
-SERVER_INFO = {"name": "usage-meter", "version": "1.2.0"}
+SERVER_INFO = {"name": "usage-meter", "version": "1.3.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {

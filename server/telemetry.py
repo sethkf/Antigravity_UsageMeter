@@ -32,8 +32,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "cacheTtlMode": "auto",  # "auto" | "5m" | "1h"
     "limPct": 95,
     "limPadMs": 2 * 60 * 1000,
-    "fiveHourBudgetTokens": 5_000_000,
-    "weekBudgetTokens": 35_000_000,
+    "fiveHourBudgetTokens": 9_500_000,
+    "weekBudgetTokens": 34_000_000,
     "quotaSource": "auto",  # "auto" | "local" | "agy"
     "customContextWindow": 0,  # 0 = model default
 }
@@ -77,9 +77,9 @@ DEFAULT_STATE: dict[str, Any] = {
     "agyCache": {
         "checkedAt": 0,
         "available": None,
+        "groups": [],
         "fiveHour": None,
         "week": None,
-        "raw": None,
     },
 }
 
@@ -494,40 +494,93 @@ def estimate_skill_listings() -> list[dict[str, Any]]:
     return ranked
 
 
-def _parse_agy_usage(payload: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Best-effort extraction of 5-hour and 7-day quota readings from `agy usage --json`."""
-    five_hour = None
-    week = None
+def find_agy_binary() -> str | None:
+    """Locate the Antigravity CLI (`agy`) binary in PATH or standard per-user install paths."""
+    found = shutil.which("agy")
+    if found:
+        return found
+    home = Path.home()
+    candidates = [
+        home / "AppData" / "Local" / "agy" / "bin" / "agy.exe",
+        home / ".local" / "bin" / "agy",
+        Path("/usr/local/bin/agy"),
+        Path("/opt/homebrew/bin/agy"),
+    ]
+    for p in candidates:
+        if p.is_file():
+            return str(p)
+    return None
 
-    def inspect_obj(obj: Any) -> None:
-        nonlocal five_hour, week
-        if isinstance(obj, list):
-            for item in obj:
-                inspect_obj(item)
-            return
-        if not isinstance(obj, dict):
-            return
-        kind = str(obj.get("kind") or obj.get("window") or obj.get("period") or obj.get("type") or "").lower()
-        pct = obj.get("percentUsed")
-        if pct is None and obj.get("remainingPercent") is not None:
-            pct = 100 - float(obj["remainingPercent"])
-        if pct is None and obj.get("remainingFraction") is not None:
-            pct = round((1.0 - float(obj["remainingFraction"])) * 100)
-        resets_at = obj.get("resetsAt") or obj.get("resetTime") or obj.get("reset_at")
-        if pct is not None:
-            reading = {"percentUsed": round(float(pct)), "resetsAt": resets_at, "source": "agy"}
-            if "five" in kind or "5h" in kind or "5_hour" in kind:
-                if five_hour is None or reading["percentUsed"] > five_hour["percentUsed"]:
-                    five_hour = reading
-            elif "seven" in kind or "week" in kind or "7d" in kind:
-                if week is None or reading["percentUsed"] > week["percentUsed"]:
-                    week = reading
-        for v in obj.values():
-            if isinstance(v, (dict, list)):
-                inspect_obj(v)
 
-    inspect_obj(payload)
-    return five_hour, week
+def _clean_reset_time(ts: str | None) -> str | None:
+    if not ts or not isinstance(ts, str):
+        return None
+    if ts.startswith("1970-01-01"):
+        return None
+    ms = parse_iso_ms(ts)
+    if ms is None or ms <= 86_400_000:
+        return None
+    return ts
+
+
+def _parse_agy_usage(payload: Any) -> list[dict[str, Any]]:
+    """Parse `agy usage --json` groups & buckets into structured multi-pool quota records."""
+    groups_raw: list[dict[str, Any]] = []
+    if isinstance(payload, dict):
+        cmd = payload.get("command") or {}
+        data = cmd.get("data") if isinstance(cmd, dict) else None
+        if isinstance(data, dict) and isinstance(data.get("groups"), list):
+            groups_raw = data["groups"]
+        elif isinstance(payload.get("groups"), list):
+            groups_raw = payload["groups"]
+
+    parsed_groups: list[dict[str, Any]] = []
+    for g in groups_raw:
+        if not isinstance(g, dict):
+            continue
+        g_name = str(g.get("name") or "Models")
+        g_key = "claude_gpt" if ("claude" in g_name.lower() or "gpt" in g_name.lower()) else "gemini"
+        five_bucket = None
+        week_bucket = None
+        for b in g.get("buckets") or []:
+            if not isinstance(b, dict):
+                continue
+            win = str(b.get("window") or b.get("id") or "").lower()
+            rem_frac = b.get("remaining_fraction")
+            if rem_frac is None:
+                rem_frac = b.get("remainingFraction")
+            if rem_frac is None and b.get("remainingPercent") is not None:
+                rem_frac = float(b["remainingPercent"]) / 100.0
+            if rem_frac is None:
+                continue
+            rem_frac = max(0.0, min(1.0, float(rem_frac)))
+            pct_left = round(rem_frac * 100)
+            pct_used = max(0, min(100, 100 - pct_left))
+            resets_at = _clean_reset_time(b.get("reset_time") or b.get("resetsAt") or b.get("resetTime"))
+            rec = {
+                "percentUsed": pct_used,
+                "percentLeft": pct_left,
+                "remainingFraction": round(rem_frac, 4),
+                "resetsAt": resets_at,
+                "source": "agy",
+                "pool": g_name,
+                "poolKey": g_key,
+            }
+            if "5h" in win or "five" in win:
+                five_bucket = rec
+            elif "week" in win or "7d" in win:
+                week_bucket = rec
+        if five_bucket or week_bucket:
+            parsed_groups.append(
+                {
+                    "key": g_key,
+                    "name": g_name,
+                    "description": str(g.get("description") or ""),
+                    "fiveHour": five_bucket,
+                    "week": week_bucket,
+                }
+            )
+    return parsed_groups
 
 
 def fetch_agy_usage(store: StateStore, state: dict[str, Any], force: bool = False) -> dict[str, Any]:
@@ -536,44 +589,49 @@ def fetch_agy_usage(store: StateStore, state: dict[str, Any], force: bool = Fals
     now = now_ms()
     lim_on = bool((state.get("lim") or {}).get("on"))
     ttl = 15_000 if lim_on else 60_000
-    if not force and agy_cache.get("checkedAt") and (now - agy_cache["checkedAt"] < ttl):
+    if not force and agy_cache.get("checkedAt") and (now - agy_cache["checkedAt"] < ttl) and agy_cache.get("groups"):
         return agy_cache
 
-    agy_bin = shutil.which("agy")
+    agy_bin = find_agy_binary()
     if not agy_bin:
         new_cache = {
             "checkedAt": now,
             "available": False,
+            "groups": [],
             "fiveHour": None,
             "week": None,
-            "raw": None,
         }
         state["agyCache"] = new_cache
         store.write(state)
         return new_cache
 
-    five_hour = None
-    week = None
+    groups: list[dict[str, Any]] = []
     try:
-        proc = subprocess.run(
-            [agy_bin, "usage", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=6,
-            check=False,
-        )
+        run_kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "timeout": 10,
+            "check": False,
+        }
+        if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+            run_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.run([agy_bin, "usage", "--json"], **run_kwargs)
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
-            five_hour, week = _parse_agy_usage(raw)
+            groups = _parse_agy_usage(raw)
     except Exception:
         pass
 
+    if not groups and agy_cache.get("groups"):
+        groups = agy_cache["groups"]
+
+    default_group = groups[0] if groups else {}
     new_cache = {
         "checkedAt": now,
         "available": True,
-        "fiveHour": five_hour,
-        "week": week,
-        "raw": None,
+        "groups": groups,
+        "fiveHour": default_group.get("fiveHour"),
+        "week": default_group.get("week"),
     }
     state["agyCache"] = new_cache
     store.write(state)
@@ -783,18 +841,30 @@ def collect_snapshot(
             }
         )
 
+    model = (target_parsed or {}).get("model") or (
+        active.get("modelName")
+        if (target_parsed and target_parsed.get("conversationId") == active.get("conversationId"))
+        else None
+    )
+    active_pool_key = "claude_gpt" if ("claude" in (model or "").lower() or "gpt" in (model or "").lower()) else "gemini"
+
     quota_source_pref = settings.get("quotaSource", "auto")
     agy_info = (
         fetch_agy_usage(store, state, force=force_quota)
         if quota_source_pref in ("auto", "agy")
-        else {"available": False, "fiveHour": None, "week": None, "checkedAt": now}
+        else {"available": False, "groups": [], "fiveHour": None, "week": None, "checkedAt": now}
     )
 
-    five_budget = max(100_000, int(settings.get("fiveHourBudgetTokens") or 5_000_000))
-    week_budget = max(500_000, int(settings.get("weekBudgetTokens") or 35_000_000))
+    agy_groups = agy_info.get("groups") or []
+    matched_group = next((g for g in agy_groups if g.get("key") == active_pool_key), None)
+    if matched_group is None and agy_groups:
+        matched_group = agy_groups[0]
 
-    if quota_source_pref != "local" and agy_info.get("fiveHour"):
-        five_hour = dict(agy_info["fiveHour"])
+    five_budget = max(100_000, int(settings.get("fiveHourBudgetTokens") or 9_500_000))
+    week_budget = max(500_000, int(settings.get("weekBudgetTokens") or 34_000_000))
+
+    if quota_source_pref != "local" and matched_group and matched_group.get("fiveHour"):
+        five_hour = dict(matched_group["fiveHour"])
         five_hour["tokens"] = five_h_eff
         five_hour["totalTokens"] = five_h_total
         five_hour["requests"] = five_h_reqs
@@ -804,16 +874,19 @@ def collect_snapshot(
         resets_at = iso_from_ms(five_h_oldest + FIVE_HOURS_MS) if five_h_oldest else None
         five_hour = {
             "percentUsed": pct,
+            "percentLeft": max(0, 100 - pct),
             "resetsAt": resets_at,
             "source": "local",
+            "pool": "Claude & GPT (est)" if active_pool_key == "claude_gpt" else "Gemini Models (est)",
+            "poolKey": active_pool_key,
             "tokens": five_h_eff,
             "totalTokens": five_h_total,
             "requests": five_h_reqs,
             "budget": five_budget,
         }
 
-    if quota_source_pref != "local" and agy_info.get("week"):
-        week = dict(agy_info["week"])
+    if quota_source_pref != "local" and matched_group and matched_group.get("week"):
+        week = dict(matched_group["week"])
         week["tokens"] = week_eff
         week["totalTokens"] = week_total
         week["requests"] = week_reqs
@@ -823,8 +896,11 @@ def collect_snapshot(
         resets_at = iso_from_ms(week_oldest + WEEK_MS) if week_oldest else None
         week = {
             "percentUsed": pct,
+            "percentLeft": max(0, 100 - pct),
             "resetsAt": resets_at,
             "source": "local",
+            "pool": "Claude & GPT (est)" if active_pool_key == "claude_gpt" else "Gemini Models (est)",
+            "poolKey": active_pool_key,
             "tokens": week_eff,
             "totalTokens": week_total,
             "requests": week_reqs,
@@ -841,11 +917,6 @@ def collect_snapshot(
             week["elapsedPct"] = round(elapsed_pct, 1)
             week["paceFast"] = week["percentUsed"] > elapsed_pct + 5
 
-    model = (target_parsed or {}).get("model") or (
-        active.get("modelName")
-        if (target_parsed and target_parsed.get("conversationId") == active.get("conversationId"))
-        else None
-    )
     ctx_window = infer_context_window(model, int(settings.get("customContextWindow") or 0))
     ctx_tokens = (target_parsed or {}).get("ctxTokens")
     ctx_pct = round((ctx_tokens / ctx_window) * 100, 1) if (ctx_tokens is not None and ctx_window > 0) else None
@@ -909,6 +980,8 @@ def collect_snapshot(
         "cache": cache_obj,
         "fiveHour": five_hour,
         "week": week,
+        "quotaGroups": agy_groups,
+        "activePoolKey": active_pool_key,
         "agyAvailable": bool(agy_info.get("available")),
         "checkedAt": agy_info.get("checkedAt") or now,
         "warm": warm,
