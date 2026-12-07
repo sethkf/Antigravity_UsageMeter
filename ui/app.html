@@ -1,0 +1,1125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Usage Meter</title>
+<style>
+  :root {
+    --bg-1: var(--color-background-primary, #111318);
+    --bg-2: var(--color-background-secondary, #191c24);
+    --bg-3: var(--color-background-tertiary, #222633);
+    --fg-1: var(--color-text-primary, #e6e9ef);
+    --fg-2: var(--color-text-secondary, #a2aab8);
+    --fg-3: var(--color-text-tertiary, #747d8f);
+    --border-1: var(--color-border-primary, #2c3140);
+    --border-2: var(--color-border-secondary, #232735);
+    --accent: var(--color-text-info, #3b82f6);
+    --ok: var(--color-text-success, #22c55e);
+    --warn: var(--color-text-warning, #f59e0b);
+    --danger: var(--color-text-danger, #ef4444);
+    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  [data-theme="light"] {
+    --bg-1: var(--color-background-primary, #ffffff);
+    --bg-2: var(--color-background-secondary, #f5f7fa);
+    --bg-3: var(--color-background-tertiary, #eaedf3);
+    --fg-1: var(--color-text-primary, #171a21);
+    --fg-2: var(--color-text-secondary, #525a69);
+    --fg-3: var(--color-text-tertiary, #7a8394);
+    --border-1: var(--color-border-primary, #d8dde6);
+    --border-2: var(--color-border-secondary, #e6eaf0);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg-1);
+    color: var(--fg-1);
+    font-family: var(--font);
+    font-size: 12.5px;
+    line-height: 1.45;
+    padding: 10px 12px 16px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    max-width: 780px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .band {
+    background: var(--bg-2);
+    border: 1px solid var(--border-1);
+    border-radius: 10px;
+    padding: 8px 10px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .band-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
+  .metric-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  .metric-chip .lbl { color: var(--fg-3); font-weight: 500; }
+  .metric-chip .val { font-weight: 600; color: var(--fg-1); }
+  .metric-chip .sub { color: var(--fg-2); font-size: 11px; }
+  .metric-chip.warn .val { color: var(--warn); }
+  .metric-chip.danger .val { color: var(--danger); }
+  .pace-up { color: var(--warn); font-weight: 700; margin-left: 2px; }
+
+  .band-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+  }
+
+  button.pill {
+    font-family: var(--font);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border-1);
+    background: var(--bg-3);
+    color: var(--fg-1);
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s, color 0.12s, opacity 0.12s;
+  }
+
+  button.pill:hover { border-color: var(--accent); }
+  button.pill:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.pill.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #ffffff;
+  }
+  button.pill.active-warn {
+    background: var(--warn);
+    border-color: var(--warn);
+    color: #111318;
+  }
+  button.pill.icon-btn {
+    padding: 4px 7px;
+    font-size: 12px;
+  }
+
+  .toast {
+    display: none;
+    background: var(--bg-3);
+    border: 1px solid var(--accent);
+    color: var(--fg-1);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 11.5px;
+  }
+  .toast.show { display: block; }
+
+  .card {
+    background: var(--bg-2);
+    border: 1px solid var(--border-1);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .card-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--fg-2);
+  }
+
+  .badge {
+    font-size: 10.5px;
+    font-family: var(--mono);
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--bg-3);
+    border: 1px solid var(--border-1);
+    color: var(--fg-2);
+  }
+  .badge.ok { color: var(--ok); border-color: rgba(34, 197, 94, 0.35); }
+  .badge.warn { color: var(--warn); border-color: rgba(245, 158, 11, 0.4); }
+  .badge.danger { color: var(--danger); border-color: rgba(239, 68, 68, 0.4); }
+
+  .conv-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  select.conv-select {
+    flex: 1;
+    min-width: 160px;
+    background: var(--bg-3);
+    color: var(--fg-1);
+    border: 1px solid var(--border-1);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-family: var(--font);
+    font-size: 12px;
+  }
+
+  .bar-track {
+    width: 100%;
+    height: 7px;
+    background: var(--bg-3);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--ok);
+    transition: width 0.25s ease;
+  }
+  .bar-fill.mid { background: var(--accent); }
+  .bar-fill.warn { background: var(--warn); }
+  .bar-fill.danger { background: var(--danger); }
+
+  .kv-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .kv {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+  }
+
+  .kv .k { color: var(--fg-2); flex-shrink: 0; }
+  .kv .v {
+    color: var(--fg-1);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    text-align: right;
+    word-break: break-word;
+  }
+  .kv .v.dim { color: var(--fg-3); }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
+  }
+
+  .bd-row {
+    display: grid;
+    grid-template-columns: 56px 1fr;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+  .bd-tok {
+    font-family: var(--mono);
+    text-align: right;
+    color: var(--fg-1);
+    font-weight: 600;
+  }
+  .bd-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .bd-lbl {
+    display: flex;
+    justify-content: space-between;
+    color: var(--fg-2);
+  }
+  .bd-bar {
+    height: 4px;
+    border-radius: 999px;
+    background: var(--bg-3);
+    overflow: hidden;
+  }
+  .bd-bar > span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    border-radius: 999px;
+  }
+
+  .settings-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 8px 12px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .field label {
+    font-size: 11px;
+    color: var(--fg-2);
+  }
+  .field input[type="number"],
+  .field select {
+    background: var(--bg-3);
+    color: var(--fg-1);
+    border: 1px solid var(--border-1);
+    border-radius: 6px;
+    padding: 4px 7px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  .check-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--fg-1);
+    padding-top: 14px;
+  }
+
+  .hidden { display: none !important; }
+
+  .dot-busy {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+    animation: pulse 1.2s infinite ease-in-out;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+  }
+
+  .muted-note {
+    font-size: 11px;
+    color: var(--fg-3);
+  }
+</style>
+</head>
+<body>
+<div class="wrap" id="app">
+  <div class="band">
+    <div class="band-metrics" id="bandMetrics">
+      <span class="metric-chip"><span class="lbl">Loading telemetry...</span></span>
+    </div>
+    <div class="band-actions">
+      <button class="pill" id="btnWarm" title="Auto-ping before prompt cache expires">Warm</button>
+      <button class="pill" id="btnLim" title="Pause Antigravity automatically at 95% of 5-hour limit">lim95</button>
+      <button class="pill icon-btn" id="btnRefresh" title="Refresh now">↻</button>
+      <button class="pill icon-btn" id="btnSettings" title="Settings">⚙</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <div class="card hidden" id="settingsCard">
+    <div class="card-head">
+      <span class="card-title">Settings</span>
+      <button class="pill" id="btnSaveSettings">Save</button>
+    </div>
+    <div class="settings-grid">
+      <div class="field">
+        <label for="setCacheTtl">Prompt Cache TTL</label>
+        <select id="setCacheTtl">
+          <option value="auto">Auto-detect</option>
+          <option value="5m">5-minute (Gemini / default)</option>
+          <option value="1h">1-hour (extended cache)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="setQuotaSrc">Quota Source</label>
+        <select id="setQuotaSrc">
+          <option value="auto">Auto (agy CLI → local budget)</option>
+          <option value="local">Local rolling token budget</option>
+          <option value="agy">agy CLI usage (--json)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="setLimPct">lim95 Pause Threshold (%)</label>
+        <input type="number" id="setLimPct" min="50" max="100" step="1" />
+      </div>
+      <div class="field">
+        <label for="setShutoff">Keep-Warm Shutoff (hours, 0=off)</label>
+        <input type="number" id="setShutoff" min="0" max="168" step="1" />
+      </div>
+      <div class="field">
+        <label for="set5hBudget">5h Token Budget (M effective)</label>
+        <input type="number" id="set5hBudget" min="0.5" max="100" step="0.5" />
+      </div>
+      <div class="field">
+        <label for="setWkBudget">7d Token Budget (M effective)</label>
+        <input type="number" id="setWkBudget" min="1" max="500" step="1" />
+      </div>
+      <div class="field">
+        <label for="setCustomCtx">Context Window Override (k, 0=auto)</label>
+        <input type="number" id="setCustomCtx" min="0" max="4000" step="50" />
+      </div>
+      <label class="check-field">
+        <input type="checkbox" id="setAllow5m" />
+        Allow Keep-Warm on 5-min cache
+      </label>
+    </div>
+    <div class="muted-note" id="settingsHint">
+      Effective tokens count cached reads at 10% weight. Install Antigravity CLI (<code>agy</code>) for official account quotas when using Auto mode.
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <span class="card-title">This Session</span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span class="dot-busy hidden" id="busyDot" title="Turn in progress"></span>
+        <span class="badge" id="modelBadge">model</span>
+      </div>
+    </div>
+    <div class="conv-row">
+      <select class="conv-select" id="convSelect" title="Select conversation"></select>
+    </div>
+    <div class="bar-track"><div class="bar-fill" id="ctxBar" style="width:0%"></div></div>
+    <div class="kv-list" id="sessionKvs"></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">5-Hour Window</span>
+        <span class="badge" id="fiveSrcBadge">local</span>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="fiveBar" style="width:0%"></div></div>
+      <div class="kv-list" id="fiveKvs"></div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">Weekly Window</span>
+        <span class="badge" id="weekPaceBadge">on pace</span>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="weekBar" style="width:0%"></div></div>
+      <div class="kv-list" id="weekKvs"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <span class="card-title">Keep-Warm &amp; lim95</span>
+      <span class="badge" id="surfaceBadge">side pane</span>
+    </div>
+    <div class="kv-list" id="autoKvs"></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">Context Breakdown</span>
+        <span class="badge" id="bdTotalBadge">—</span>
+      </div>
+      <div class="kv-list" id="breakdownList"></div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">Skill Listings by Source</span>
+        <span class="badge" id="skillsTotalBadge">—</span>
+      </div>
+      <div class="kv-list" id="skillsList"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  let nextId = 1;
+  const pending = new Map();
+  let hostCapabilities = {};
+  let hostContext = {};
+  let connected = false;
+
+  function postRpc(msg) {
+    window.parent.postMessage(msg, '*');
+  }
+
+  function sendRequest(method, params) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      postRpc({ jsonrpc: '2.0', id, method, params: params || {} });
+      setTimeout(() => {
+        if (pending.has(id)) {
+          pending.delete(id);
+          reject(new Error(`RPC timeout: ${method}`));
+        }
+      }, 20000);
+    });
+  }
+
+  function sendNotification(method, params) {
+    postRpc({ jsonrpc: '2.0', method, params: params || {} });
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx) return;
+    hostContext = { ...hostContext, ...ctx };
+    if (ctx.theme) {
+      document.documentElement.setAttribute('data-theme', ctx.theme);
+    }
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === 'object') {
+      for (const [k, v] of Object.entries(vars)) {
+        if (k.startsWith('--') && typeof v === 'string') {
+          document.documentElement.style.setProperty(k, v);
+        }
+      }
+    }
+  }
+
+  window.addEventListener('message', (ev) => {
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+
+    if (msg.id !== undefined && !msg.method) {
+      const entry = pending.get(msg.id);
+      if (entry) {
+        pending.delete(msg.id);
+        if (msg.error) entry.reject(new Error(msg.error.message || 'RPC error'));
+        else entry.resolve(msg.result);
+      }
+      return;
+    }
+
+    if (msg.id !== undefined && msg.method) {
+      if (msg.method === 'ping') {
+        postRpc({ jsonrpc: '2.0', id: msg.id, result: {} });
+      } else {
+        postRpc({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+      }
+      return;
+    }
+
+    if (msg.method === 'ui/notifications/host-context-changed') {
+      applyHostContext(msg.params);
+    } else if (msg.method === 'ui/notifications/tool-result') {
+      const sc = msg.params && msg.params.structuredContent;
+      if (sc && sc.conversation) {
+        ingestSnapshot(sc);
+      }
+    }
+  });
+
+  async function callServerTool(name, args) {
+    return sendRequest('tools/call', { name, arguments: args || {} });
+  }
+
+  async function sendChatMessage(text) {
+    return sendRequest('ui/message', {
+      role: 'user',
+      content: [{ type: 'text', text }],
+    });
+  }
+
+  const FIVE_MIN_MS = 5 * 60 * 1000;
+  const ONE_HOUR_MS = 60 * 60 * 1000;
+
+  function fmtK(n) {
+    if (n === null || n === undefined) return '?';
+    const abs = Math.abs(n);
+    if (abs >= 1_000_000) return `${+(n / 1_000_000).toFixed(1)}M`;
+    if (abs >= 1_000) return `${+(n / 1_000).toFixed(1)}k`;
+    return `${n}`;
+  }
+
+  function msUntil(iso, now) {
+    if (!iso) return null;
+    const t = Date.parse(iso);
+    return Number.isFinite(t) ? Math.max(0, t - now) : null;
+  }
+
+  function fmtHm(ms) {
+    if (ms === null || ms === undefined) return '?';
+    const mins = Math.round(ms / 60000);
+    return mins >= 60 ? `${Math.floor(mins / 60)}h${String(mins % 60).padStart(2, '0')}m` : `${mins}m`;
+  }
+
+  function fmtDh(ms) {
+    if (ms === null || ms === undefined) return '?';
+    const hrs = Math.round(ms / 3600000);
+    const days = Math.floor(hrs / 24);
+    return days > 0 ? `${days}d ${hrs % 24}h` : `${hrs}h`;
+  }
+
+  function fmtMss(ms) {
+    const secs = Math.max(0, Math.floor(ms / 1000));
+    return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  }
+
+  function fmtHmss(ms) {
+    const secs = Math.max(0, Math.floor(ms / 1000));
+    const mm = String(Math.floor(secs / 60) % 60).padStart(2, '0');
+    return `${Math.floor(secs / 3600)}:${mm}:${String(secs % 60).padStart(2, '0')}`;
+  }
+
+  function clockUtc(ms) {
+    const d = new Date(ms);
+    return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}z`;
+  }
+
+  function fmtAgo(ms) {
+    if (ms < 60000) return 'just now';
+    if (ms < ONE_HOUR_MS) return `${Math.floor(ms / 60000)}m ago`;
+    return `${fmtHm(ms)} ago`;
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function barClass(pct) {
+    if (pct >= 90) return 'bar-fill danger';
+    if (pct >= 75) return 'bar-fill warn';
+    if (pct >= 45) return 'bar-fill mid';
+    return 'bar-fill';
+  }
+
+  let snap = null;
+  let selectedConvId = null;
+  let pinging = false;
+  let toastTimer = null;
+  let settingsOpen = false;
+  let pollInFlight = false;
+
+  const els = {
+    bandMetrics: document.getElementById('bandMetrics'),
+    btnWarm: document.getElementById('btnWarm'),
+    btnLim: document.getElementById('btnLim'),
+    btnRefresh: document.getElementById('btnRefresh'),
+    btnSettings: document.getElementById('btnSettings'),
+    toast: document.getElementById('toast'),
+    settingsCard: document.getElementById('settingsCard'),
+    btnSaveSettings: document.getElementById('btnSaveSettings'),
+    busyDot: document.getElementById('busyDot'),
+    modelBadge: document.getElementById('modelBadge'),
+    convSelect: document.getElementById('convSelect'),
+    ctxBar: document.getElementById('ctxBar'),
+    sessionKvs: document.getElementById('sessionKvs'),
+    fiveSrcBadge: document.getElementById('fiveSrcBadge'),
+    fiveBar: document.getElementById('fiveBar'),
+    fiveKvs: document.getElementById('fiveKvs'),
+    weekPaceBadge: document.getElementById('weekPaceBadge'),
+    weekBar: document.getElementById('weekBar'),
+    weekKvs: document.getElementById('weekKvs'),
+    surfaceBadge: document.getElementById('surfaceBadge'),
+    autoKvs: document.getElementById('autoKvs'),
+    bdTotalBadge: document.getElementById('bdTotalBadge'),
+    breakdownList: document.getElementById('breakdownList'),
+    skillsTotalBadge: document.getElementById('skillsTotalBadge'),
+    skillsList: document.getElementById('skillsList'),
+  };
+
+  function showToast(text) {
+    els.toast.textContent = text;
+    els.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => els.toast.classList.remove('show'), 5000);
+  }
+
+  function populateSettingsForm(settings) {
+    document.getElementById('setCacheTtl').value = settings.cacheTtlMode || 'auto';
+    document.getElementById('setQuotaSrc').value = settings.quotaSource || 'auto';
+    document.getElementById('setLimPct').value = settings.limPct ?? 95;
+    document.getElementById('setShutoff').value = settings.keepWarmShutoffHours ?? 24;
+    document.getElementById('set5hBudget').value = +((settings.fiveHourBudgetTokens || 5_000_000) / 1_000_000).toFixed(2);
+    document.getElementById('setWkBudget').value = +((settings.weekBudgetTokens || 35_000_000) / 1_000_000).toFixed(2);
+    document.getElementById('setCustomCtx').value = Math.round((settings.customContextWindow || 0) / 1000);
+    document.getElementById('setAllow5m').checked = !!settings.allowFiveMinWarm;
+  }
+
+  function ingestSnapshot(nextSnap) {
+    const firstLoad = !snap;
+    snap = nextSnap;
+    if (firstLoad && snap.settings) {
+      populateSettingsForm(snap.settings);
+    }
+    if (!selectedConvId && snap.conversation && snap.conversation.id) {
+      selectedConvId = snap.conversation.id;
+    }
+    render();
+  }
+
+  function kvHtml(k, v, dim = false) {
+    return `<div class="kv"><span class="k">${esc(k)}</span><span class="v${dim ? ' dim' : ''}">${esc(v)}</span></div>`;
+  }
+
+  function asOfLimit(limObj, now) {
+    if (!limObj) return null;
+    if (limObj.resetsAt && Date.parse(limObj.resetsAt) <= now) {
+      return { ...limObj, percentUsed: 0, resetsAt: null };
+    }
+    return limObj;
+  }
+
+  function render() {
+    if (!snap) return;
+    const now = Date.now();
+    const conv = snap.conversation || {};
+    const cache = snap.cache;
+    const five = asOfLimit(snap.fiveHour, now) || { percentUsed: 0, resetsAt: null, source: 'local' };
+    const week = asOfLimit(snap.week, now) || { percentUsed: 0, resetsAt: null, source: 'local' };
+    const warm = snap.warm || {};
+    const lim = snap.lim || {};
+    const settings = snap.settings || {};
+
+    const fiveLeft = five.resetsAt ? fmtHm(msUntil(five.resetsAt, now)) : 'reset';
+    const wkLeft = week.resetsAt ? fmtDh(msUntil(week.resetsAt, now)) : 'reset';
+    const ctxPct = conv.ctxPct !== null && conv.ctxPct !== undefined ? Math.round(conv.ctxPct) : null;
+    const fiveCls = five.percentUsed >= (settings.limPct || 95) ? 'danger' : five.percentUsed >= 80 ? 'warn' : '';
+    const ctxCls = ctxPct !== null && ctxPct >= 85 ? 'danger' : ctxPct !== null && ctxPct >= 70 ? 'warn' : '';
+
+    els.bandMetrics.innerHTML = `
+      <span class="metric-chip ${fiveCls}">
+        <span class="lbl">5h</span>
+        <span class="val">${five.percentUsed}%</span>
+        <span class="sub">· ${esc(fiveLeft)}</span>
+      </span>
+      <span class="metric-chip">
+        <span class="lbl">wk</span>
+        <span class="val">${week.percentUsed}%</span>
+        <span class="sub">· ${esc(wkLeft)}${week.paceFast ? '<span class="pace-up" title="Using faster than week elapsed">▲</span>' : ''}</span>
+      </span>
+      <span class="metric-chip ${ctxCls}">
+        <span class="lbl">ctx</span>
+        <span class="val">${ctxPct !== null ? ctxPct + '%' : '—'}</span>
+      </span>
+    `;
+
+    els.btnWarm.className = warm.on ? 'pill active' : 'pill';
+    els.btnLim.className = lim.on ? 'pill active-warn' : 'pill';
+    els.btnLim.textContent = `lim${settings.limPct || 95}`;
+
+    els.busyDot.classList.toggle('hidden', !conv.busy);
+    els.modelBadge.textContent = conv.model || 'unknown';
+
+    const recent = snap.recentConversations || [];
+    const currentOpts = recent.map(c => c.conversationId).join(',');
+    if (els.convSelect.dataset.keys !== currentOpts) {
+      els.convSelect.dataset.keys = currentOpts;
+      els.convSelect.innerHTML = recent.length
+        ? recent.map(c => `<option value="${esc(c.conversationId)}">${esc(c.title)} (${fmtK(c.ctxTokens)})</option>`).join('')
+        : '<option value="">No transcripts found</option>';
+    }
+    if (conv.id && els.convSelect.value !== conv.id) {
+      els.convSelect.value = conv.id;
+    }
+
+    const ctxFillPct = Math.min(100, Math.max(0, conv.ctxPct || 0));
+    els.ctxBar.style.width = `${ctxFillPct}%`;
+    els.ctxBar.className = barClass(ctxFillPct);
+
+    const sessionRows = [];
+    if (conv.ctxTokens !== null && conv.ctxTokens !== undefined) {
+      sessionRows.push(kvHtml('Context', `${fmtK(conv.ctxTokens)} / ${fmtK(conv.ctxWindow)} (${conv.ctxPct}%)`));
+      if (conv.compactAt) {
+        sessionRows.push(kvHtml('Auto-compact est.', `~${fmtK(conv.compactAt)} (85%)`, true));
+      }
+    } else {
+      sessionRows.push(kvHtml('Context', 'waiting for first reply', true));
+    }
+
+    if (cache) {
+      const left = cache.at + cache.ttlMs - now;
+      const status = left > 0 ? `${fmtMss(left)} left (${cache.kind} cache)` : 'cold';
+      sessionRows.push(kvHtml(
+        'Prompt cache',
+        `${status} · ${clockUtc(cache.at)} (${fmtAgo(now - cache.at)}) · ${cache.hitPct}% hit`
+      ));
+    } else {
+      sessionRows.push(kvHtml('Prompt cache', 'waiting for first model call', true));
+    }
+
+    if (conv.lastTurn) {
+      let lt = `${conv.lastTurn.seconds}s`;
+      if (conv.lastTurn.ctxDelta !== null && conv.lastTurn.ctxDelta !== undefined) {
+        lt += ` · ${conv.lastTurn.ctxDelta >= 0 ? '+' : ''}${fmtK(conv.lastTurn.ctxDelta)} ctx`;
+      }
+      if (conv.lastTurn.outTokens !== null && conv.lastTurn.outTokens !== undefined) {
+        lt += ` · ${fmtK(conv.lastTurn.outTokens)} out`;
+      }
+      sessionRows.push(kvHtml('Last turn', lt));
+    }
+    els.sessionKvs.innerHTML = sessionRows.join('');
+
+    els.fiveSrcBadge.textContent = five.source === 'agy' ? 'agy quota' : 'local budget';
+    els.fiveSrcBadge.className = five.source === 'agy' ? 'badge ok' : 'badge';
+    els.fiveBar.style.width = `${Math.min(100, five.percentUsed)}%`;
+    els.fiveBar.className = barClass(five.percentUsed);
+    els.fiveKvs.innerHTML = [
+      kvHtml('Used', `${five.percentUsed}%${five.source === 'local' ? ` (${fmtK(five.tokens)} / ${fmtK(five.budget)} eff)` : ''}`),
+      kvHtml('Resets', five.resetsAt ? `${clockUtc(Date.parse(five.resetsAt))} (in ${fmtHmss(msUntil(five.resetsAt, now))})` : 'window reset'),
+      kvHtml('Activity', `${five.requests || 0} calls · ${fmtK(five.totalTokens || 0)} raw tok`, true),
+      kvHtml('Checked', fmtAgo(now - (snap.checkedAt || now)), true),
+    ].join('');
+
+    els.weekPaceBadge.textContent = week.paceFast ? '▲ fast pace' : 'on pace';
+    els.weekPaceBadge.className = week.paceFast ? 'badge warn' : 'badge ok';
+    els.weekBar.style.width = `${Math.min(100, week.percentUsed)}%`;
+    els.weekBar.className = barClass(week.percentUsed);
+    els.weekKvs.innerHTML = [
+      kvHtml('Used', `${week.percentUsed}%${week.source === 'local' ? ` (${fmtK(week.tokens)} / ${fmtK(week.budget)} eff)` : ''}`),
+      kvHtml('Resets', week.resetsAt ? `${fmtDh(msUntil(week.resetsAt, now))} (${clockUtc(Date.parse(week.resetsAt))})` : 'window reset'),
+      kvHtml('Week elapsed', week.elapsedPct !== null && week.elapsedPct !== undefined ? `${week.elapsedPct}%` : '—', true),
+      kvHtml('Activity', `${week.requests || 0} calls · ${fmtK(week.totalTokens || 0)} raw tok`, true),
+    ].join('');
+
+    const canMsg = !!(hostCapabilities && hostCapabilities.message);
+    els.surfaceBadge.textContent = canMsg ? 'side pane (live)' : 'global view (read-only ping)';
+    els.surfaceBadge.className = canMsg ? 'badge ok' : 'badge';
+
+    const autoRows = [];
+    const leadMs = cache && cache.ttlMs === FIVE_MIN_MS ? (settings.warmLead5mMs || 45000) : (settings.warmLeadMs || 180000);
+    const shutoffMs = (settings.keepWarmShutoffHours || 0) * ONE_HOUR_MS;
+
+    let warmText = 'off';
+    if (warm.on) {
+      const parts = ['on'];
+      if (!canMsg) {
+        parts.push('open in Side Pane (+) to send pings');
+      } else if (!cache) {
+        parts.push('waiting for a reply to time cache');
+      } else if (cache.ttlMs === FIVE_MIN_MS && !settings.allowFiveMinWarm) {
+        parts.push('waiting for 1-hour cache (or enable 5m in ⚙)');
+      } else {
+        const left = cache.at + cache.ttlMs - now;
+        if (left > leadMs) parts.push(`next ping in ${fmtMss(left - leadMs)}`);
+        else if (left > 0) parts.push(conv.busy ? 'waiting for turn to finish' : 'pinging...');
+        else parts.push('cache expired');
+      }
+      parts.push(`${warm.pings || 0} sent`);
+      if (shutoffMs > 0 && warm.since) {
+        parts.push(`off in ${fmtHmss(Math.max(0, warm.since + shutoffMs - now))}`);
+      }
+      warmText = parts.join(' · ');
+    } else if (warm.stopped) {
+      warmText = `off (${warm.stopped})`;
+    }
+    autoRows.push(kvHtml('Keep-Warm', warmText));
+
+    if (warm.lastCost) {
+      const b = warm.lastCost.before ?? '?';
+      const a = warm.lastCost.after ?? '?';
+      autoRows.push(kvHtml('Last ping cost', `5h ${b}% → ${a}%`, true));
+    }
+
+    const limPct = settings.limPct || 95;
+    let limText = 'off';
+    if (lim.on) {
+      const firedActive = lim.firedFor && Date.parse(lim.firedFor) > now;
+      limText = firedActive
+        ? 'on · paused in this window · re-arms on reset'
+        : `on · armed at ${limPct}% · checked before every invocation`;
+    }
+    autoRows.push(kvHtml(`lim${limPct}`, limText));
+
+    if (lim.firedAt) {
+      const parts = [`${clockUtc(lim.firedAt)} at ${lim.firedPct ?? '?'}%`];
+      if (lim.resumeAt) {
+        parts.push(
+          lim.resumeAt > now
+            ? `wait ends ${clockUtc(lim.resumeAt)} (in ${fmtHmss(lim.resumeAt - now)})`
+            : `wait ended ${clockUtc(lim.resumeAt)}`
+        );
+      }
+      autoRows.push(kvHtml('Last pause', parts.join(' · '), true));
+    }
+    els.autoKvs.innerHTML = autoRows.join('');
+
+    const bd = conv.breakdown || [];
+    els.bdTotalBadge.textContent = conv.ctxTokens ? `${fmtK(conv.ctxTokens)} tok` : '—';
+    if (bd.length === 0) {
+      els.breakdownList.innerHTML = '<div class="muted-note">No breakdown yet: send a message first.</div>';
+    } else {
+      const maxTok = Math.max(1, conv.ctxTokens || bd[0].tokens);
+      els.breakdownList.innerHTML = bd.map(item => {
+        const pct = Math.min(100, Math.round((item.tokens / maxTok) * 100));
+        return `
+          <div class="bd-row">
+            <span class="bd-tok">${esc(fmtK(item.tokens))}</span>
+            <div class="bd-main">
+              <div class="bd-lbl"><span>${esc(item.name)}</span><span>${pct}%</span></div>
+              <div class="bd-bar"><span style="width:${pct}%"></span></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    const skills = snap.skillListings || [];
+    const totalSkillTok = skills.reduce((a, b) => a + b.tokens, 0);
+    els.skillsTotalBadge.textContent = `${fmtK(totalSkillTok)} est`;
+    if (skills.length === 0) {
+      els.skillsList.innerHTML = '<div class="muted-note">No skill listings detected.</div>';
+    } else {
+      const maxS = Math.max(1, skills[0].tokens);
+      els.skillsList.innerHTML = skills.map(s => {
+        const pct = Math.min(100, Math.round((s.tokens / maxS) * 100));
+        return `
+          <div class="bd-row">
+            <span class="bd-tok">${esc(fmtK(s.tokens))}</span>
+            <div class="bd-main">
+              <div class="bd-lbl"><span>${esc(s.name)}</span></div>
+              <div class="bd-bar"><span style="width:${pct}%"></span></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
+  async function evaluateKeepWarm() {
+    if (!connected || !snap || pinging) return;
+    if (!hostCapabilities || !hostCapabilities.message) return;
+    const warm = snap.warm || {};
+    if (!warm.on) return;
+
+    const now = Date.now();
+    const settings = snap.settings || {};
+    const conv = snap.conversation || {};
+    const cache = snap.cache;
+
+    const shutoffMs = (settings.keepWarmShutoffHours || 0) * ONE_HOUR_MS;
+    if (shutoffMs > 0 && warm.since && (now - warm.since >= shutoffMs)) {
+      pinging = true;
+      try {
+        const res = await callServerTool('toggle_warm', {
+          on: false,
+          reason: `${settings.keepWarmShutoffHours}h without a message from you`,
+        });
+        if (res && res.structuredContent) ingestSnapshot(res.structuredContent);
+        showToast(`Keep-Warm off: ${settings.keepWarmShutoffHours}h without a message.`);
+      } finally {
+        pinging = false;
+      }
+      return;
+    }
+
+    if (!cache || conv.busy) return;
+    if (cache.ttlMs === FIVE_MIN_MS && !settings.allowFiveMinWarm) return;
+
+    const left = cache.at + cache.ttlMs - now;
+    if (left <= 0) {
+      pinging = true;
+      try {
+        const res = await callServerTool('toggle_warm', {
+          on: false,
+          reason: 'the cache had already expired',
+        });
+        if (res && res.structuredContent) ingestSnapshot(res.structuredContent);
+        showToast('Keep-Warm off: cache expired.');
+      } finally {
+        pinging = false;
+      }
+      return;
+    }
+
+    const leadMs = cache.ttlMs === FIVE_MIN_MS ? (settings.warmLead5mMs || 45000) : (settings.warmLeadMs || 180000);
+    if (left > leadMs) return;
+
+    pinging = true;
+    try {
+      const prep = await callServerTool('record_warm_ping', {
+        phase: 'prepare',
+        conversationId: conv.id || 'default',
+      });
+      const sc = prep && prep.structuredContent;
+      if (sc && sc.snapshot) ingestSnapshot(sc.snapshot);
+      const prompt = (sc && sc.prompt) || 'keep cache warm. respond only with "understood".';
+
+      await sendChatMessage(prompt);
+      showToast('Keep-Warm ping sent to refresh prompt cache.');
+
+      setTimeout(async () => {
+        try {
+          const done = await callServerTool('record_warm_ping', {
+            phase: 'complete',
+            conversationId: conv.id || 'default',
+          });
+          if (done && done.structuredContent && done.structuredContent.snapshot) {
+            ingestSnapshot(done.structuredContent.snapshot);
+          }
+        } catch (_) {}
+      }, 8000);
+    } catch (err) {
+      try {
+        const fail = await callServerTool('record_warm_ping', {
+          phase: 'failed',
+          conversationId: conv.id || 'default',
+          reason: 'the ping could not be sent',
+        });
+        if (fail && fail.structuredContent && fail.structuredContent.snapshot) {
+          ingestSnapshot(fail.structuredContent.snapshot);
+        }
+      } catch (_) {}
+      showToast('Keep-Warm off: ping could not be sent.');
+    } finally {
+      pinging = false;
+    }
+  }
+
+  async function refreshSnapshot(forceQuota = false) {
+    if (!connected || pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const res = await callServerTool('get_usage_snapshot', {
+        conversationId: selectedConvId || undefined,
+        forceQuota,
+      });
+      if (res && res.structuredContent) {
+        ingestSnapshot(res.structuredContent);
+      }
+    } catch (err) {
+    } finally {
+      pollInFlight = false;
+    }
+  }
+
+  els.btnWarm.addEventListener('click', async () => {
+    try {
+      const res = await callServerTool('toggle_warm', {});
+      if (res && res.structuredContent) {
+        ingestSnapshot(res.structuredContent);
+        const on = res.structuredContent.warm && res.structuredContent.warm.on;
+        showToast(on ? 'Keep-Warm ON: will ping before prompt cache expires.' : 'Keep-Warm OFF.');
+      }
+    } catch (err) {
+      showToast(`Failed to toggle Keep-Warm: ${err.message}`);
+    }
+  });
+
+  els.btnLim.addEventListener('click', async () => {
+    try {
+      const res = await callServerTool('toggle_lim95', {});
+      if (res && res.structuredContent) {
+        ingestSnapshot(res.structuredContent);
+        const on = res.structuredContent.lim && res.structuredContent.lim.on;
+        const pct = (res.structuredContent.settings && res.structuredContent.settings.limPct) || 95;
+        showToast(on ? `lim${pct} ON: Antigravity will pause at ${pct}% of 5h limit and schedule resume.` : `lim${pct} OFF.`);
+      }
+    } catch (err) {
+      showToast(`Failed to toggle lim95: ${err.message}`);
+    }
+  });
+
+  els.btnRefresh.addEventListener('click', () => {
+    refreshSnapshot(true);
+    showToast('Refreshed usage readings.');
+  });
+
+  els.btnSettings.addEventListener('click', () => {
+    settingsOpen = !settingsOpen;
+    els.settingsCard.classList.toggle('hidden', !settingsOpen);
+    if (settingsOpen && snap && snap.settings) {
+      populateSettingsForm(snap.settings);
+    }
+  });
+
+  els.btnSaveSettings.addEventListener('click', async () => {
+    const payload = {
+      cacheTtlMode: document.getElementById('setCacheTtl').value,
+      quotaSource: document.getElementById('setQuotaSrc').value,
+      limPct: Math.max(50, Math.min(100, Number(document.getElementById('setLimPct').value) || 95)),
+      keepWarmShutoffHours: Math.max(0, Number(document.getElementById('setShutoff').value) || 0),
+      fiveHourBudgetTokens: Math.round((Number(document.getElementById('set5hBudget').value) || 5) * 1_000_000),
+      weekBudgetTokens: Math.round((Number(document.getElementById('setWkBudget').value) || 35) * 1_000_000),
+      customContextWindow: Math.round((Number(document.getElementById('setCustomCtx').value) || 0) * 1000),
+      allowFiveMinWarm: document.getElementById('setAllow5m').checked,
+    };
+    try {
+      const res = await callServerTool('update_settings', payload);
+      if (res && res.structuredContent) {
+        ingestSnapshot(res.structuredContent);
+        settingsOpen = false;
+        els.settingsCard.classList.add('hidden');
+        showToast('Settings saved.');
+      }
+    } catch (err) {
+      showToast(`Failed to save settings: ${err.message}`);
+    }
+  });
+
+  els.convSelect.addEventListener('change', () => {
+    selectedConvId = els.convSelect.value || null;
+    refreshSnapshot(false);
+  });
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => {
+      if (!connected) return;
+      const h = Math.ceil(document.documentElement.scrollHeight);
+      sendNotification('ui/notifications/size-changed', { height: h });
+    });
+    ro.observe(document.body);
+  }
+
+  async function boot() {
+    try {
+      const initRes = await sendRequest('ui/initialize', {
+        appInfo: { name: 'Usage Meter', version: '1.0.0' },
+        appCapabilities: {},
+        protocolVersion: '2026-01-26',
+      });
+      if (initRes) {
+        hostCapabilities = initRes.hostCapabilities || {};
+        if (initRes.hostContext) applyHostContext(initRes.hostContext);
+      }
+      connected = true;
+      sendNotification('ui/notifications/initialized', {});
+      await refreshSnapshot(false);
+    } catch (err) {
+      els.bandMetrics.innerHTML = `<span class="metric-chip danger"><span class="val">Host bridge error: ${esc(err.message)}</span></span>`;
+    }
+
+    setInterval(() => {
+      if (snap) render();
+      void evaluateKeepWarm();
+    }, 1000);
+
+    setInterval(() => {
+      void refreshSnapshot(false);
+    }, 5000);
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="arcGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22c55e" />
+      <stop offset="55%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+  </defs>
+  <!-- Background dial ring -->
+  <path
+    d="M 24 90 A 46 46 0 1 1 104 90"
+    fill="none"
+    stroke="#64748b"
+    stroke-opacity="0.32"
+    stroke-width="11"
+    stroke-linecap="round"
+  />
+  <!-- Active usage arc -->
+  <path
+    d="M 24 90 A 46 46 0 1 1 97 40"
+    fill="none"
+    stroke="url(#arcGrad)"
+    stroke-width="11"
+    stroke-linecap="round"
+  />
+  <!-- Gauge needle -->
+  <line
+    x1="64"
+    y1="72"
+    x2="90"
+    y2="46"
+    stroke="#3b82f6"
+    stroke-width="6"
+    stroke-linecap="round"
+  />
+  <circle cx="64" cy="72" r="8" fill="#3b82f6" />
+  <circle cx="64" cy="72" r="3.5" fill="#ffffff" />
+  <!-- Bottom indicator bars (5h / wk / ctx) -->
+  <rect x="30" y="100" width="20" height="7" rx="3.5" fill="#22c55e" />
+  <rect x="54" y="100" width="20" height="7" rx="3.5" fill="#3b82f6" />
+  <rect x="78" y="100" width="20" height="7" rx="3.5" fill="#f59e0b" />
+</svg>

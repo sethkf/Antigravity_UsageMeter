@@ -1,0 +1,25 @@
+{
+  "usage-meter-tracker": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python server/lim95_hook.py",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python server/lim95_hook.py",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python server/lim95_hook.py",
+        "timeout": 10
+      }
+    ]
+  }
+}
